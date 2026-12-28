@@ -24,6 +24,9 @@ def group(tag="a", base=10000):
 
 
 class RadarTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}))
+
     def isolate_cache(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(r, "ROOT", Path(folder)))
@@ -198,14 +201,21 @@ class RadarTests(unittest.TestCase):
         response.status_code = 200
         response.headers = {}
         response.iter_content.return_value = [b"sample"]
-        post.return_value.json.return_value = {"ok": True}
+        message = {"message_id": 4, "chat": {"id": -42},
+                   "video": {"mime_type": "video/mp4", "file_id": "sample", "file_size": 100},
+                   "caption_entities": [{"type": "text_link", "url": "https://www.instagram.com/reel/x/"}]}
+        reply = {"ok": True, "result": message}
+        post.return_value.json.return_value = reply
         item, = r.rank(group()+[row("x", 60000, videoUrl=video, caption="Breakfast <tag>")], ACTIVE, [], NOW)
-        self.assertEqual(r.telegram(item, "test", "chat"), "video")
+        self.assertEqual(r.telegram(item, "test", "-42"), "video")
+        self.assertFalse(r.verified_video(reply, "-43", item["url"]))
+        self.assertFalse(r.verified_video(reply, "-42", "wrong"))
+        self.assertFalse(r.verified_video({"ok": True}, "-42", item["url"]))
         self.assertIn("reels-outlier-radar/#x", post.call_args.kwargs["data"]["caption"])
         self.assertEqual(post.call_args.kwargs["files"]["video"][0], "x.mp4")
         self.assertTrue(post.call_args.args[0].endswith("/sendVideo"))
         response.headers = {"Content-Length": str(48*1024*1024)}
-        self.assertEqual(r.telegram(item, "test", "chat"), "link")
+        self.assertEqual(r.telegram(item, "test", "-42"), "link")
         self.assertTrue(post.call_args.args[0].endswith("/sendMessage"))
         self.assertIn("&lt;tag&gt;", post.call_args.kwargs["data"]["text"])
         self.assertFalse(r.download("https://example.org", io.BytesIO()))
@@ -310,3 +320,11 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(len(post.call_args.kwargs["json"]["directUrls"]),3)
         for n in (8,9,10):
             self.assertLessEqual(r.search_payload(range(n))["resultsLimit"]*n,112)
+
+    @patch("radar.requests.get")
+    def test_actual_cost(self, get):
+        get.return_value.json.return_value = {"data": {"status": "SUCCEEDED", "usageTotalUsd": 0.0216}}
+        with redirect_stdout(io.StringIO()) as log:
+            r.report_charge(Mock(headers={"X-Apify-Actor-Run-Id":"demo"}), "instagram-scraper", "test", NOW)
+        self.assertIn("0.021600 USD", log.getvalue())
+        self.assertNotIn("demo", log.getvalue())

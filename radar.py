@@ -132,12 +132,40 @@ def search_payload(active):
             "resultsLimit": min(RESULTS_PER_TAG, MAX_RESULTS // len(active))}
 
 
+def report_charge(response, actor, token, started):
+    # Çalışma bağlantısı ve hesap bilgisi herkese açık loglara girmez.
+    def lookup(path):
+        res = requests.get("https://api.apify.com/v2/" + path,
+                           headers={"Authorization": f"Bearer {token}"}, timeout=20, allow_redirects=False)
+        res.raise_for_status()
+        return res.json()["data"]
+
+    try:
+        run_id = response.headers.get("X-Apify-Actor-Run-Id")
+        if not run_id:
+            runs = lookup(f"acts/apify~{actor}/runs?desc=true&limit=5")["items"]
+            matches = [r for r in runs if datetime.fromisoformat(r["startedAt"]) >= started - timedelta(seconds=3)]
+            if len(matches) != 1:
+                raise ValueError("run")
+            run_id = matches[0]["id"]
+        run = lookup(f"actor-runs/{run_id}")
+        cost = number(run.get("usageTotalUsd"), -1)
+        if cost < 0 or run.get("status") != "SUCCEEDED":
+            raise ValueError("cost")
+        print(f"Apify çalışma maliyeti: {cost:.6f} USD")
+    except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
+        print("Apify çalışma maliyeti doğrulanamadı.")
+
+
 def scrape(actor, payload, token):
     url = f"https://api.apify.com/v2/acts/apify~{actor}/run-sync-get-dataset-items"
+    started = datetime.now(timezone.utc)
     response = requests.post(url, headers={"Authorization": f"Bearer {token}"},
                              params={"maxTotalChargeUsd": str(SEED_CAP if payload["resultsType"] == "details" else SCAN_CAP)},
                              json=payload, timeout=300, allow_redirects=False)
     response.raise_for_status()
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        report_charge(response, actor, token, started)
     rows = response.json()
     if not isinstance(rows, list):
         raise ValueError("Apify")
@@ -495,6 +523,17 @@ def download(url, file):
         return size > 0
 
 
+def verified_video(reply, chat, url):
+    msg = reply.get("result") or {}
+    video = msg.get("video") or {}
+    return bool(reply.get("ok") and msg.get("message_id")
+                and str(msg.get("chat", {}).get("id")) == str(chat)
+                and video.get("mime_type") == "video/mp4" and video.get("file_id")
+                and number(video.get("file_size")) > 0
+                and any(entity.get("type") == "text_link" and entity.get("url") == url
+                        for entity in msg.get("caption_entities", [])))
+
+
 def telegram(item, token, chat):
     duration = f"{item['duration']:g} sn" if item["duration"] is not None else "süre bilinmiyor"
     code = item["url"].rstrip("/").split("/")[-1]
@@ -511,7 +550,8 @@ def telegram(item, token, chat):
             if download(item["video_url"], file):
                 res = requests.post(base+"sendVideo", data=dict(data, caption=message),
                                     files={"video": (f"{code}.mp4", file, "video/mp4")}, timeout=120)
-                if res.ok and res.json().get("ok"):
+                if res.ok and verified_video(res.json(), chat, item["url"]):
+                    print(f"Telegram doğrulandı | {code} | video/mp4 + Reels bağlantısı")
                     return "video"
     except (OSError, ValueError, AttributeError):
         pass
