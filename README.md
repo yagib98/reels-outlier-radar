@@ -1,6 +1,6 @@
 # Outlier Reels Radarı
 
-Hesap listesi gerekmez. Radar pazartesi, çarşamba ve cuma Türkiye saatiyle 09.00 için planlanır. GitHub yoğunluğa göre gecikebilir. Her çalışmada 3 global çift, 3 global uzman ve 2 Türkiye etiketi taranır. Üç planlı çalışmada 20 temel etiketin tamamı kapsanır.
+Hesap listesi gerekmez. Radar pazartesi, çarşamba ve cuma Türkiye saatiyle 09.00 için planlanır. GitHub yoğunluğa göre gecikebilir. Her turda ikişer global beslenme, çift, yaşam ve Türkçe etiket kullanılır. Üç planlı çalışmada 24 temel etiket taranır. Bunlar arama dili ve konu sinyalidir. Ülkeyi veya videonun dilini kesinleştirmez.
 
 ## Yaklaşık 10 dakikada kurulum
 
@@ -31,7 +31,12 @@ Hesap listesi gerekmez. Radar pazartesi, çarşamba ve cuma Türkiye saatiyle 09
 
 ## Bütçe ve veri sınırları
 
-Rotasyon aylık 5 ABD doları ücretsiz kredi hedefiyle tasarlandı. Etiket başına en fazla 20 sonuç istenir. Referanssız 13 taramada üst sınır 2.080 sonuçtur. Bu bir harcama garantisi değildir. [Aktör fiyatını ve kısıtlarını](https://apify.com/apify/instagram-hashtag-scraper/input-schema) ve Console kullanımını izle. Ücretsiz planda kal, otomatik ücretli yükseltme açma. Manuel çalıştırmalar ve referanslar ek kredi tüketir. Ücretsiz sonuçlar ilk sayfayla sınırlı olabilir ve Apify etiket üzerinden Reels sonuçlarının güvenilirliğine ilişkin uyarı veriyor.
+[Instagram Scraper](https://apify.com/apify/instagram-scraper) ile etiket URL'leri için `posts` ve `onlyPostsNewerThan: "7 days"` gönderilir. Etiket akışı kronolojik olmadığı için kaynakta süzme eksik kalabilir. Fotoğraf ve carousel de dönebilir. Yerel tarih, tür ve konu kontrolü devam eder. İkinci bir ücretli sorguyla otomatik telafi yapılmaz.
+
+- Normal tur 8 × 14 sonuç ister. Bir veya iki ek etiket olduğunda etiket başına sınır 12 veya 11 olur. Ücretsiz katmandaki 0,0027 dolar/sonuç örnek fiyatıyla 112 sonuç yaklaşık 0,3024 dolardır.
+- [Apify API](https://docs.apify.com/api/openapi.json) üzerinden `/v2/users/me/limits` ile fatura dönemi ve mevcut kullanım okunur. Token bu isteği yapamıyorsa veya limit doğrulanamazsa aktör çağrılmaz. İstek başına `maxTotalChargeUsd` aramada 0,31 dolar, en fazla üç yeni referans için toplam 0,01 dolardır.
+- `budget.json` son 31 günün ihtiyatlı üst sınırlarını sent cinsinden tutar. İlk manuel tarama 42 sent olarak dahil edildi. Manuel ve zamanlanmış her yeni tur önceden 32 sent ayırır. 14 tur en çok 4,48 dolar ayırır. Ayırma işlemi GitHub'a yazılamazsa ücretli adım çalışmaz. Başarısız veya daha ucuz taramalarda rezervasyon 31 gün sonra düşer.
+- Hem hesapta hem yerel kayıtta 5 dolar tavanına kadar 32 sent kalmadığında tur atlanır. Başka projeler aynı krediyi tüketebilir. Ayrı kopyalarda paralel çalıştırma. Hesap genelinde güvence için Free planda kal ve ek ücretli kullanımı kapalı tut. Gerçek maliyeti Console'dan izle.
 
 ### Referanslar ve önbellek
 
@@ -45,17 +50,21 @@ Rotasyon aylık 5 ABD doları ücretsiz kredi hedefiyle tasarlandı. Etiket baş
 ]
 ```
 
-Düz bağlantıda yeni etiketlerin havuzu `GLOBAL_COUPLE` olur. Nesnede `GLOBAL_COUPLE`, `GLOBAL_EXPERT` veya `TR_TREND` kullan. Sonuncusu paneldeki `TR` havuzuna ve 20.000 izlenme eşiğine karşılık gelir. Bilinen etiketler `topics.json` havuzunu korur. Genel ve zaten seçili etiketler dışındaki en sık iki etiket eklenir. Birden fazla havuzdan gelen yeni bir etikette en sık geçen havuz, eşitlikte listedeki ilk havuz seçilir.
+Düz bağlantıda yeni etiketlerin havuzu `GLOBAL_COUPLE` olur. Nesnede `GLOBAL_COUPLE`, `GLOBAL_EXPERT` `GLOBAL_LIFESTYLE` veya `TR_TREND` kullan. Sonuncusu paneldeki `TR` havuzuna ve 20.000 izlenme eşiğine karşılık gelir. Bilinen etiketler `topics.json` havuzunu korur. Genel ve zaten seçili etiketler dışındaki en sık iki etiket eklenir. Birden fazla havuzdan gelen yeni bir etikette en sık geçen havuz, eşitlikte listedeki ilk havuz seçilir.
 
-`seed_cache.json` başlangıçta `{}` içerir. Geçerli bağlantılar paylaşım parametrelerinden arındırılır ve tekilleştirilir. Yalnızca önbellekte olmayanlar tek toplu referans isteğine girer. Başarılı sonuçların etiketleri ve havuzu depoya kaydedilir. Havuz değişikliği yeniden analiz gerektirmez. Başarısız veya eşleştirilemeyen kayıtlar sonraki taramada tekrar denenir. Listeden çıkardığın bağlantı sinyal üretmez ancak önbellekte kalır. Yeniden analiz için ilgili anahtarı sil. Boş veya geçersiz liste referans kredisi tüketmez. Etiket taraması her çalışmada devam eder. Havuzlar coğrafi konumu veya trendin Türkiye'ye geliş tarihini doğrulamaz.
+`seed_cache.json` başlangıçta `{}` içerir. Geçerli bağlantılar paylaşım parametrelerinden arındırılır ve tekilleştirilir. Yalnızca önbellekte olmayanlar en fazla üçerli tek toplu referans isteğine girer. Başarılı sonuçların etiketleri ve havuzu depoya kaydedilir. Havuz değişikliği yeniden analiz gerektirmez. Başarısız veya eşleştirilemeyen kayıtlar sonraki taramada tekrar denenir. Listeden çıkardığın bağlantı sinyal üretmez ancak önbellekte kalır. Yeniden analiz için ilgili anahtarı sil. Boş veya geçersiz liste referans kredisi tüketmez. Etiket taraması her çalışmada devam eder. Havuzlar coğrafi konumu veya trendin Türkiye'ye geliş tarihini doğrulamaz.
 
 ### Filtre Hunisi Özeti
 
-Actions → Reels tara adımında her satır geçen ve elenen kayıt sayısını gösterir. Ham sayı hatalı yanıt satırlarını da içerir. Fotoğraf ve carousel kayıtları, eşleşmeyen kimlikler ve etiket içindeki tekrarlar ayrılır. Medyan, yaş ve izlenme filtrelerinden önceki tekil videolardan hesaplanır. Son aşamada görülenler ve farklı etiketlerdeki tekrarlar ayıklanır. Sonuç sıfırsa en fazla kayıp olan ilk aşama raporlanır. Eşikler otomatik değişmez.
+Actions → Reels tara adımında her satır geçen ve elenen kayıt sayısını gösterir. Ham sayı hatalı yanıt satırlarını da içerir. Fotoğraf ve carousel kayıtları, eşleşmeyen kimlikler ve etiket içindeki tekrarlar ayrılır. Yaş dağılımı 0–24 saat, 1–3, 3–7, 7–14, 14–30 gün ve 30 gün üzeri olarak gösterilir. Bozuk ve gelecek tarihli kayıtlar ayrı sayılır. Konu filtresi açıklama ve videonun kendi etiketlerinde beslenme, çift, yaşam, makyaj, stil veya ev sinyali arar. Kaynak etiketi tek başına yeterli değildir. Görüntü analizi yapılmaz. Medyan, yaş ve izlenme filtrelerinden önceki tekil videolardan hesaplanır. Son aşamada görülenler ve farklı etiketlerdeki tekrarlar ayıklanır. Sonuç sıfırsa en fazla kayıp olan ilk aşama raporlanır. Eşikler otomatik değişmez.
 
 Her etikette en az üç ayrı video ve sıfırdan büyük medyan gerekir. Son 7 günde yayımlanmış, süresi biliniyorsa 12–65 saniyelik, en az 2,2x medyan ve TR için 20.000, global için 45.000 izlenmeye ulaşmış videolar seçilir. Günlük izlenme hesabında en düşük yaş 6 saattir. Takipçisi 150.000'in altındaki hesaplar sıralamada %25 avantaj alır. Panel son 120 sonucu tutar. Görülen son 2.500 kimlik yeniden bildirilmez. Telegram en fazla altı sonuç gönderir. Video alınamazsa bağlantıya döner. Mesaj da gönderilemezse kayıt panelde kalır ve otomatik tekrar gönderilmez.
 
-Panelden havuz ve etiket seç. Tekli veya çift promptunu kopyalayıp Gemini'ye yapıştır. Gemini videoyu açamazsa erişim hakkın olan dosyayı ekle. Ücretli LLM çağrısı yapılmaz. Çekildi işareti yalnızca o tarayıcıda saklanır.
+### Videoyu Gemini ile kullanma
+
+Telegram'da MP4 geldiyse videoyu cihazına kaydet. Mesajdaki **Prompt kartı** bağlantısı panelde ilgili videoyu açar. Panelden başladıysan **Videoyu al** bölümündeki kısa kodu Telegram grubunda ara. Tekli veya çift promptunu kopyala. Gemini'de erişim hakkın olan video dosyasını ekle ve promptu aynı mesajda gönder. Sadece bağlantı geldiyse Instagram'ın izin verdiği indirme seçeneğini kullan. Dosya olmadan görüntü analizi istenmez. GitHub'a MP4, geçici CDN adresi veya grup kimliği yazılmaz. Çekildi işareti tarayıcıda kalır.
+
+Manuel çalıştırmada **Yalnızca test ve bütçe kontrolü** seçeneği gerçek hesap limitini okur. Tarama yapmaz, bütçe ayırmaz ve Telegram mesajı göndermez.
 
 ## Yerel doğrulama
 
@@ -67,6 +76,7 @@ python -m py_compile radar.py
 python -m json.tool seed_reels.json
 python -m json.tool seed_cache.json
 python -m json.tool topics.json
+python -m json.tool budget.json
 python -m json.tool seen.json
 python -m json.tool docs/data.json
 python -m unittest -v

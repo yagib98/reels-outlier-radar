@@ -14,6 +14,7 @@ ACTIVE = {"a": "GLOBAL_COUPLE", "b": "TR"}
 
 
 def row(code, views, tag="a", **extra):
+    extra.setdefault("caption", "Healthy breakfast recipe")
     return dict(shortCode=code, videoPlayCount=views, hashtag=tag,
                 timestamp=(NOW-timedelta(days=1)).isoformat(), **extra)
 
@@ -108,7 +109,7 @@ class RadarTests(unittest.TestCase):
         items = r.rank(rows, ACTIVE, ["seen"], NOW, stats)
         self.assertEqual([i["post_id"] for i in items], ["new"])
         self.assertEqual(stats, r.Counter(raw=10, valid=8, video=7, matched=7, unique=7,
-                                         age=6, duration=5, views=3, baseline=3, outlier=2, unseen=1, new=1))
+                                         age=6, relevant=6, duration=5, views=3, baseline=3, outlier=2, unseen=1, new=1, **{"0–24 saat": 6, "7–14 gün": 1}))
         with redirect_stdout(io.StringIO()) as log:
             r.print_funnel(8, stats)
         self.assertNotIn("Kalibrasyon", log.getvalue())
@@ -128,7 +129,8 @@ class RadarTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"APIFY_TOKEN": "test"}, clear=True)
     @patch("radar.requests.post")
-    def test_all_errors_log_and_fail(self, post):
+    @patch("radar.reserve_budget", return_value=True)
+    def test_all_errors_log_and_fail(self, budget, post):
         topics = r.read("topics.json", dict)
         self.isolate_cache()
         (r.ROOT/"docs").mkdir()
@@ -175,7 +177,8 @@ class RadarTests(unittest.TestCase):
 
     def test_balance(self):
         items = [dict(bucket=b, rank_score=100-i) for b in r.BADGES for i in range(7)]
-        self.assertEqual(r.Counter(x["bucket"] for x in r.balanced(items)), dict.fromkeys(r.BADGES, 2))
+        self.assertEqual(sorted(r.Counter(x["bucket"] for x in r.balanced(items)).values()), [1, 1, 2, 2])
+        self.assertEqual(sorted(r.Counter(x["bucket"] for x in r.balanced(items[:21])).values()), [2, 2, 2])
         self.assertEqual(len(r.balanced(items[:7])), 6)
 
     def test_numeric_id_and_permalink(self):
@@ -196,25 +199,31 @@ class RadarTests(unittest.TestCase):
         response.headers = {}
         response.iter_content.return_value = [b"sample"]
         post.return_value.json.return_value = {"ok": True}
-        item, = r.rank(group()+[row("x", 60000, videoUrl=video, caption="<tag>")], ACTIVE, [], NOW)
-        self.assertTrue(r.telegram(item, "test", "chat"))
+        item, = r.rank(group()+[row("x", 60000, videoUrl=video, caption="Breakfast <tag>")], ACTIVE, [], NOW)
+        self.assertEqual(r.telegram(item, "test", "chat"), "video")
+        self.assertIn("reels-outlier-radar/#x", post.call_args.kwargs["data"]["caption"])
+        self.assertEqual(post.call_args.kwargs["files"]["video"][0], "x.mp4")
         self.assertTrue(post.call_args.args[0].endswith("/sendVideo"))
         response.headers = {"Content-Length": str(48*1024*1024)}
-        self.assertTrue(r.telegram(item, "test", "chat"))
+        self.assertEqual(r.telegram(item, "test", "chat"), "link")
         self.assertTrue(post.call_args.args[0].endswith("/sendMessage"))
         self.assertIn("&lt;tag&gt;", post.call_args.kwargs["data"]["text"])
         self.assertFalse(r.download("https://example.org", io.BytesIO()))
 
     @patch.dict(os.environ, {"APIFY_TOKEN": "test"}, clear=True)
     @patch("radar.requests.post")
-    def test_run(self, post):
+    @patch("radar.reserve_budget", return_value=True)
+    def test_run(self, budget, post):
         topics = r.read("topics.json", dict)
         def fake(url, **kwargs):
             payload = kwargs["json"]
-            self.assertEqual(payload["resultsType"], "reels")
-            self.assertEqual(payload["resultsLimit"], 20)
-            self.assertEqual(len(payload["hashtags"]), 8)
-            t = payload["hashtags"][0]
+            self.assertIn("apify~instagram-scraper/", url)
+            self.assertEqual(payload["resultsType"], "posts")
+            self.assertEqual(payload["onlyPostsNewerThan"], "7 days")
+            self.assertEqual(kwargs["params"]["maxTotalChargeUsd"], "0.31")
+            self.assertEqual(payload["resultsLimit"], 14)
+            self.assertEqual(len(payload["directUrls"]), 8)
+            t = payload["directUrls"][0].split("/")[-2]
             rows = group(t)+[row("x", 60000, t)]
             for record in rows:
                 record["timestamp"] = datetime.now(timezone.utc).isoformat()
@@ -233,3 +242,71 @@ class RadarTests(unittest.TestCase):
             self.assertEqual(len(r.read("docs/data.json")), 120)
             self.assertEqual(r.read("docs/data.json")[0]["post_id"], "x")
             self.assertNotIn("video_url", r.read("docs/data.json")[0])
+
+    def test_relevance(self):
+        for caption in ("10 üzeri 11 mi daha büyük? #matematik #lgs #surdurulebilirbeslenme",
+                        "Çiftçi kredi başvurusu", "eSIM internet paketi", "Tarife internet kampanyası",
+                        "Kazanan numaralar ve futbol maçları burada hemen takip edin #diyetisyen", ""):
+            record = row("bad", 411554, caption=caption, inputUrl="https://www.instagram.com/explore/tags/diyetisyen/")
+            self.assertFalse(r.rank(group()+[record], ACTIVE, [], NOW), caption)
+        for caption in ("Günlük makyajım", "Bugün eşimle", "Get ready with me", "Ev turu", "Meal prep",
+                        "Diyetisyenle öğle yemeği", "My husband cooked", "Ofis kombinim"):
+            self.assertTrue(r.topic({"caption": caption}), caption)
+        for tags in r.read("topics.json", dict).values():
+            for t in tags:
+                self.assertTrue(r.topic({"hashtags": [t]}), t)
+
+    def test_age_histogram(self):
+        stats = r.Counter()
+        for days in [0.1, 3, 7, 14, 30, 31, -1]:
+            r.measured_age({"timestamp": (NOW-timedelta(days=days)).isoformat()}, NOW, stats)
+        r.measured_age({}, NOW, stats)
+        self.assertEqual(stats, r.Counter(r.AGE_LABELS))
+
+    @patch("radar.requests.get")
+    def test_limits(self, get):
+        self.isolate_cache()
+        data = {"monthlyUsageCycle": {"startAt": (NOW-timedelta(days=10)).isoformat(),
+                                     "endAt": (NOW+timedelta(days=20)).isoformat()},
+                "current": {"monthlyUsageUsd": 4.69}, "limits": {"maxMonthlyUsageUsd": 5}}
+        get.return_value.json.return_value = {"data": data}
+        r.save("budget.json", [])
+        self.assertFalse(r.reserve_budget("test", NOW))
+        data["current"]["monthlyUsageUsd"] = 4.68
+        self.assertTrue(r.reserve_budget("test", NOW, check_only=True))
+        self.assertEqual(r.read("budget.json"), [])
+        self.assertTrue(r.reserve_budget("test", NOW))
+        data["current"]["monthlyUsageUsd"] = 0
+        r.save("budget.json", [{"at": NOW.isoformat(),"cents":42}])
+        for i in range(14):
+            self.assertTrue(r.reserve_budget("test",NOW))
+        self.assertFalse(r.reserve_budget("test",NOW))
+        data["current"]["monthlyUsageUsd"] = None
+        with self.assertRaises(ValueError):
+            r.reserve_budget("test",NOW)
+
+    @patch.dict(os.environ, {"APIFY_TOKEN":"test"},clear=True)
+    @patch("radar.requests.post")
+    @patch("radar.requests.get",side_effect=r.requests.Timeout())
+    def test_no_spend_on_missing_limits(self, get, post):
+        with self.assertRaisesRegex(SystemExit, "Bütçe doğrulanamadı"):
+            r.main()
+        post.assert_not_called()
+
+    @patch.dict(os.environ, {"APIFY_TOKEN":"test", "RADAR_CHECK_ONLY":"1"}, clear=True)
+    @patch("radar.requests.post")
+    @patch("radar.reserve_budget", return_value=True)
+    def test_read_only(self, budget, post):
+        r.main()
+        self.assertTrue(budget.call_args.kwargs["check_only"])
+        post.assert_not_called()
+
+    @patch("radar.requests.post")
+    def test_seed_cost(self, post):
+        self.isolate_cache()
+        post.return_value.json.return_value = []
+        r.add_seeds(["https://www.instagram.com/reel/test"+str(i)+"/" for i in range(8)], {}, {}, "test")
+        self.assertEqual(post.call_args.kwargs["params"]["maxTotalChargeUsd"], "0.01")
+        self.assertEqual(len(post.call_args.kwargs["json"]["directUrls"]),3)
+        for n in (8,9,10):
+            self.assertLessEqual(r.search_payload(range(n))["resultsLimit"]*n,112)

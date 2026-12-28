@@ -5,7 +5,10 @@ import math
 import os
 import re
 import statistics
+import subprocess
 import tempfile
+import unicodedata
+from decimal import Decimal
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,14 +21,19 @@ MAX_AGE_DAYS = 7
 MIN_DURATION_SEC, MAX_DURATION_SEC = 12, 65
 MIN_OUTLIER_SCORE = 2.2
 MIN_VIEWS_TR, MIN_VIEWS_GLOBAL = 20000, 45000
-RESULTS_PER_TAG = 20
+RESULTS_PER_TAG = 14
+MONTH_LIMIT = Decimal("5.00")
+SCAN_CAP = Decimal("0.31")
+SEED_CAP = Decimal("0.01")
+RUN_CAP = SCAN_CAP + SEED_CAP
+MAX_RESULTS = 112
 TAGS_PER_RUN = 8
 TOP_N_TO_TELEGRAM = 6
 STOP_TAGS = set("reels reel instagram fyp foryou kesfet keşfet viral trending explore instagood video funny comedy love life fitness diet".split())
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"}
 BADGES = {"GLOBAL_COUPLE": "🌍 GLOBAL ÇİFT ARBİTRAJI",
-          "GLOBAL_EXPERT": "🩺 GLOBAL UZMAN / FORMAT", "TR": "🇹🇷 TR TREND"}
-QUOTAS = {"global_couple": 3, "global_expert": 3, "tr": 2}
+          "GLOBAL_EXPERT": "🩺 GLOBAL UZMAN / FORMAT", "GLOBAL_LIFESTYLE": "✨ GLOBAL YAŞAM", "TR": "🇹🇷 TR TREND"}
+QUOTAS = {"global_couple": 2, "global_expert": 2, "global_lifestyle": 2, "tr": 2}
 REEL = re.compile(r"https?://(?:www\.|m\.)?instagram\.com/reel/([A-Za-z0-9_-]{1,64})/?(?:[?#].*)?", re.I)
 
 
@@ -78,23 +86,70 @@ def rotation(topics, now):
     return active, known
 
 
+def reserve_budget(token, now, *, check_only=False):
+    """Kullanım bilgisi olmadan ücretli çağrı yapma. Hesap bakiyesini yayımlama."""
+    response = requests.get("https://api.apify.com/v2/users/me/limits",
+                            headers={"Authorization": f"Bearer {token}"}, timeout=30, allow_redirects=False)
+    response.raise_for_status()
+    data = response.json()["data"]
+    cycle = data["monthlyUsageCycle"]
+    start, end = (datetime.fromisoformat(cycle[k]) for k in ("startAt", "endAt"))
+    used = data["current"]["monthlyUsageUsd"]
+    limit = data["limits"]["maxMonthlyUsageUsd"]
+    if not (start <= now < end and number(used, -1) >= 0 and number(limit, -1) > 0):
+        raise ValueError("limits")
+    # İkinci sınır, gecikmeli kullanım raporlarına karşı son 31 günün üst maliyetlerini tutar.
+    records = read("budget.json")
+    recent = []
+    for entry in records:
+        dt = datetime.fromisoformat(entry["at"])
+        if not 0 < number(entry["cents"]) <= 500:
+            raise ValueError("budget")
+        if dt > now - timedelta(days=31):
+            recent.append(entry)
+    reserved = sum(Decimal(str(e["cents"])) for e in recent) / Decimal(100)
+    remaining = min(MONTH_LIMIT - reserved, min(MONTH_LIMIT, Decimal(str(limit))) - Decimal(str(used)))
+    if remaining < RUN_CAP:
+        print("Bütçe sınırı: güvenli pay yetersiz. Apify aktörü çalıştırılmadı.")
+        return False
+    if check_only:
+        print("Bütçe kontrolü geçti. Rezervasyon yapılmadı, aktör çağrılmadı.")
+        return True
+    recent.append({"at": now.isoformat(), "cents": int(RUN_CAP * 100)})
+    save("budget.json", recent)
+    if os.getenv("RADAR_PERSIST_BUDGET") == "1":
+        # Push reddedilirse veya araya başka çalışma girerse aktörleri başlatma.
+        subprocess.run(["git", "add", "--", "budget.json"], cwd=ROOT, check=True)
+        subprocess.run(["git", "commit", "-m", "Tarama bütçesini ayır", "--", "budget.json"],
+                       cwd=ROOT, check=True)
+        subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=ROOT, check=True)
+    return True
+
+
+def search_payload(active):
+    return {"directUrls": [f"https://www.instagram.com/explore/tags/{t}/" for t in active],
+            "resultsType": "posts", "onlyPostsNewerThan": f"{MAX_AGE_DAYS} days",
+            "resultsLimit": min(RESULTS_PER_TAG, MAX_RESULTS // len(active))}
+
+
 def scrape(actor, payload, token):
     url = f"https://api.apify.com/v2/acts/apify~{actor}/run-sync-get-dataset-items"
     response = requests.post(url, headers={"Authorization": f"Bearer {token}"},
+                             params={"maxTotalChargeUsd": str(SEED_CAP if payload["resultsType"] == "details" else SCAN_CAP)},
                              json=payload, timeout=300, allow_redirects=False)
     response.raise_for_status()
     rows = response.json()
     if not isinstance(rows, list):
         raise ValueError("Apify")
     valid = [r for r in rows if isinstance(r, dict) and not r.get("error")]
-    if rows and not valid and actor != "instagram-hashtag-scraper":
+    if rows and not valid and payload["resultsType"] == "details":
         raise ValueError("Apify")
     if len(valid) != len(rows):
         print(f"{actor}: {len(rows)-len(valid)} hatalı kayıt atlandı.")
     return rows
 
 
-SEED_POOLS = {"GLOBAL_COUPLE": "GLOBAL_COUPLE", "GLOBAL_EXPERT": "GLOBAL_EXPERT", "TR_TREND": "TR"}
+SEED_POOLS = {"GLOBAL_LIFESTYLE": "GLOBAL_LIFESTYLE", "GLOBAL_COUPLE": "GLOBAL_COUPLE", "GLOBAL_EXPERT": "GLOBAL_EXPERT", "TR_TREND": "TR"}
 
 
 def seed_url(value):
@@ -145,7 +200,10 @@ def add_seeds(seeds, active, known, token):
         if not (isinstance(entry, dict) and isinstance(entry.get("hashtags"), list)
                 and all(isinstance(t, str) for t in entry["hashtags"])):
             missing.append(url)
-    fresh = fetch_seeds(missing, token) if missing else {}
+    if len(missing) > 3:
+        offset = datetime.now(timezone.utc).toordinal() % len(missing)
+        missing = missing[offset:] + missing[:offset]
+    fresh = fetch_seeds(missing[:3], token) if missing else {}
     counts, votes = Counter(), defaultdict(Counter)
     changed = False
     for url, pool in requested.items():
@@ -226,11 +284,86 @@ def video_metrics(row):
     return None
 
 
+# Sorgu etiketini ve kullanıcı adını konu kanıtı olarak kullanma.
+TOPIC_WORDS = {
+    "Beslenme": "diyetisyen diyet beslen protein kalori sagliklitarif highprotein sagliklibeslen kahvalti ogun "
+                 "yemek salata atistirmalik mutfak registereddietitian dietitian dietician nutrition realisticnutrition mealprep mealplan "
+                 "breakfast lunch dinner recipe healthyfood whatieatinaday wieiad snack grocery "
+                 "receta nutricion ernahrung alimentation",
+    "Çift": "kocam kocan karim karikoca evlilik evliy ciftmizah sevgilim couple husband wife "
+            "marriage married newlywed spouse dateweekend datenight boyfriend girlfriend pareja ehepaar",
+    "Günlük yaşam": "vlog minivlog gunlukvlog dailyvlog dayinmylife dayinthelife spendthedaywithme "
+                    "morningroutine nightroutine sabahrutin aksamrutin rutinim gunum birgunum "
+                    "lifestyle grwm getreadywithme hazirlaniyoruz hazirlaniyorum",
+    "Güzellik": "makyaj everydaymakeup gunlukmakyaj ciltbakim ruj fondoten makeup skincare beauty getunreadywithme maquillage",
+    "Stil": "kombin gununkombini giyim stilim dolabim outfit ootd styling capsulewardrobe lookbook tenue",
+    "Ev": "evim evdekor evduzen evtopla evtemiz temizlik dekorasyon evvlog homedecor "
+          "hometour apartmenttour homemaking cleanwithme sundayreset homereset kitchenreset",
+}
+BLOCKED = ("matematik", "maths", "mathematics", "kpss", "lgs", "tyt", "ayt", "yks",
+           "kimmilyonerolmakister", "kripto", "bitcoin", "forex", "bahis", "casino", "futbol")
+
+
+def words(value):
+    plain = unicodedata.normalize("NFKD", str(value).casefold().replace("ı", "i"))
+    return re.findall("[a-z0-9]+", plain.encode("ascii", "ignore").decode())
+
+
+PHRASES = {
+    "Çift": r"\b(?:eşim\w*|çift(?:ler\w*|iz|im)?|evli|esimle|karı koca|my partner)\b",
+    "Günlük yaşam": r"\b(?:get ready with me|day in (?:my|the) life|morning routine|daily vlog|bir günüm)\b",
+    "Beslenme": r"\b(?:tarif(?:i|im|ler\w*|ini)?|meal prep|what i eat|high protein)\b",
+    "Ev": r"\b(?:ev turu|ev düzeni|ev dekorasyonu|home decor|clean with me|sunday reset)\b",
+}
+
+
+def topic(row):
+    caption = str(row.get("caption") or "")
+    tokens = words(caption) + words(" ".join(hashtags(row)))
+    if any(w in BLOCKED or w.startswith(("matematik", "kpss", "kimmilyoner")) for w in tokens):
+        return None
+    body = words(re.sub(r"[@#]\w+", "", caption))
+    for label, pattern in PHRASES.items():
+        if re.search(pattern, caption, re.I):
+            return label
+    for label, keywords in TOPIC_WORDS.items():
+        prefixes = tuple(keywords.split())
+        if any(w.startswith(prefixes) for w in body):
+            return label
+    # Tek başına bir ilgisiz hashtag'in uzun bir açıklamayı geçirmesini önle.
+    for label, keywords in TOPIC_WORDS.items():
+        matches = {w for w in tokens if w.startswith(tuple(keywords.split()))}
+        if matches and (len(body) <= 5 or len(matches) >= 2):
+            return label
+    return None
+
+
+AGE_LABELS = ("0–24 saat", "1–3 gün", "3–7 gün", "7–14 gün", "14–30 gün",
+              "30 gün üzeri", "geçersiz/eksik", "gelecek")
+
+
+def measured_age(row, now, stats):
+    try:
+        dt = datetime.fromisoformat(str(row.get("timestamp")))
+        dt = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        stats["geçersiz/eksik"] += 1
+        return None
+    days = (now - dt).total_seconds() / 86400
+    if days < 0:
+        stats["gelecek"] += 1
+        return None
+    index = sum(days > edge for edge in (1, 3, 7, 14, 30))
+    stats[AGE_LABELS[index]] += 1
+    return max(days, 0.25)
+
+
 def print_funnel(tag_count, stats):
     stages = [
         ("raw", "Ham kayıt"), ("valid", "Geçerli API kaydı"), ("video", "Video/Reels"),
         ("matched", "Etiket ve kimlik eşleşmesi"), ("unique", "Etiket içinde tekil"),
         ("age", f"Yaş (son {MAX_AGE_DAYS} gün)"),
+        ("relevant", "Aydan Bilgin konu eşleşmesi"),
         ("duration", f"Süre ({MIN_DURATION_SEC}–{MAX_DURATION_SEC} sn veya bilinmiyor)"),
         ("views", f"Minimum izlenme (TR {MIN_VIEWS_TR:,} / Global {MIN_VIEWS_GLOBAL:,})".replace(",", ".")),
         ("baseline", "Hesaplanabilir medyan"), ("outlier", f"Medyan (en az {MIN_OUTLIER_SCORE}x)"),
@@ -243,6 +376,7 @@ def print_funnel(tag_count, stats):
         losses[label] = previous - count
         print(f"  {label}: {count} (elenen {losses[label]})")
         previous = count
+    print("Yaş dağılımı | " + " · ".join(f"{key}: {stats[key]}" for key in AGE_LABELS))
     if not stats["new"]:
         stage = max(losses, key=losses.get)
         reason = f"En çok eleme {stage} aşamasında ({losses[stage]} kayıt)." if stats["raw"] else "Apify ham kayıt döndürmedi."
@@ -287,15 +421,14 @@ def rank(rows, tag_bucket_map, seen, now, stats=None):
         median = statistics.median(entry[0] for entry in group.values()) if len(group) >= 3 else 0
         bucket = tag_bucket_map[t]
         for key, (views, row, uid, duration, shortcode) in group.items():
-            try:
-                dt = datetime.fromisoformat(str(row.get("timestamp")))
-                dt = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
-            except (ValueError, OverflowError):
-                continue
-            age = max((now - dt).total_seconds() / 86400.0, 0.25)
-            if dt > now or age > MAX_AGE_DAYS:
+            age = measured_age(row, now, stats)
+            if age is None or age > MAX_AGE_DAYS:
                 continue
             stats["age"] += 1
+            category = topic(row)
+            if not category:
+                continue
+            stats["relevant"] += 1
             if duration is not None and not MIN_DURATION_SEC <= duration <= MAX_DURATION_SEC:
                 continue
             stats["duration"] += 1
@@ -321,7 +454,7 @@ def rank(rows, tag_bucket_map, seen, now, stats=None):
             likes, comments = (max(0, number(row.get(k))) for k in ("likesCount", "commentsCount"))
             url = f"https://www.instagram.com/reel/{shortcode}/"
             best[key] = dict(post_id=key, tag=t, bucket=bucket, views=views, duration=duration,
-                             timestamp=dt.isoformat(), age_days=round(age, 2), outlier_score=score,
+                             timestamp=row["timestamp"], category=category, age_days=round(age, 2), outlier_score=score,
                              views_per_day=daily, rank_score=points, ownerFollowersCount=followers,
                              is_small_creator=small, engagement_rate=round((likes + comments * 3) / max(views, 1) * 100, 2),
                              username=str(row.get("ownerUsername") or "bilinmiyor")[:40],
@@ -331,11 +464,16 @@ def rank(rows, tag_bucket_map, seen, now, stats=None):
 
 
 def balanced(items):
+    groups = defaultdict(list)
+    for item in items:
+        groups[item["bucket"]].append(item)
     chosen = []
-    for bucket in BADGES:
-        chosen.extend([r for r in items if r["bucket"] == bucket][:2])
-    chosen.extend([r for r in items if r not in chosen][:max(0, TOP_N_TO_TELEGRAM-len(chosen))])
-    return sorted(chosen, key=lambda r: -r["rank_score"])[:TOP_N_TO_TELEGRAM]
+    for index in range(TOP_N_TO_TELEGRAM):
+        layer = [g[index] for g in groups.values() if len(g) > index]
+        chosen.extend(sorted(layer, key=lambda r: -r["rank_score"]))
+        if len(chosen) >= TOP_N_TO_TELEGRAM:
+            break
+    return sorted(chosen[:TOP_N_TO_TELEGRAM], key=lambda r: -r["rank_score"])
 
 
 def download(url, file):
@@ -359,24 +497,27 @@ def download(url, file):
 
 def telegram(item, token, chat):
     duration = f"{item['duration']:g} sn" if item["duration"] is not None else "süre bilinmiyor"
+    code = item["url"].rstrip("/").split("/")[-1]
+    panel = f"https://yagib98.github.io/reels-outlier-radar/#{code}"
     message = (f"<b>{BADGES[item['bucket']]}</b>\n"
                f"{item['outlier_score']}x · {item['views_per_day']:,}/gün · {duration}\n"
                f"#{item['tag']} · @{html.escape(item['username'])}\n"
-               f"<a href=\"{item['url']}\">Reels Aç ↗</a>\n{html.escape(item['caption'][:180])}")
+               f"<a href=\"{item['url']}\">Reels Aç ↗</a> · <a href=\"{panel}\">Prompt kartı</a>\n"
+               f"Radar kodu <code>{code}</code>\n{html.escape(item['caption'][:180])}")
     base = f"https://api.telegram.org/bot{token}/"
     data = {"chat_id": chat, "parse_mode": "HTML"}
     try:
         with tempfile.TemporaryFile() as file:
             if download(item["video_url"], file):
                 res = requests.post(base+"sendVideo", data=dict(data, caption=message),
-                                    files={"video": ("reel.mp4", file, "video/mp4")}, timeout=120)
+                                    files={"video": (f"{code}.mp4", file, "video/mp4")}, timeout=120)
                 if res.ok and res.json().get("ok"):
-                    return True
+                    return "video"
     except (OSError, ValueError, AttributeError):
         pass
     try:
         res = requests.post(base+"sendMessage", data=dict(data, text=message), timeout=30)
-        return res.ok and res.json().get("ok")
+        return "link" if res.ok and res.json().get("ok") else False
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -390,9 +531,16 @@ def main():
     seen, archive = read("seen.json"), read("docs/data.json")
     if not all(isinstance(r, dict) and r.get("post_id") for r in archive):
         raise ValueError("archive")
-    add_seeds(read("seed_reels.json"), active, known, token)
-    rows = scrape("instagram-hashtag-scraper", {"hashtags": list(active), "resultsType": "reels",
-                                               "resultsLimit": RESULTS_PER_TAG}, token)
+    seeds = read("seed_reels.json")
+    check_only = os.getenv("RADAR_CHECK_ONLY") == "1"
+    try:
+        if not reserve_budget(token, now, check_only=check_only) or check_only:
+            return
+    except (requests.RequestException, KeyError, ValueError, TypeError, OSError, subprocess.CalledProcessError):
+        raise SystemExit("Bütçe doğrulanamadı. Apify limits erişimini ve budget.json kaydını kontrol edin. Aktör başlatılmadı.") from None
+    add_seeds(seeds, active, known, token)
+    print(f"Arama: {', '.join(active)}")
+    rows = scrape("instagram-scraper", search_payload(active), token)
     stats = Counter()
     items = rank(rows, active, seen + [r["post_id"] for r in archive], datetime.now(timezone.utc), stats)
     print_funnel(len(active), stats)
@@ -400,14 +548,17 @@ def main():
         raise ValueError("Apify")
     if not items:
         return
-    public = [{k: v for k, v in r.items() if k != "video_url"} for r in items]
-    save("docs/data.json", (public + archive)[:120])
-    save("seen.json", (seen + [r["post_id"] for r in items])[-2500:])
     bot, chat = (os.getenv(key, "").strip() for key in ("TG_BOT_TOKEN", "TG_CHAT_ID"))
     if bot and chat:
         for item in balanced(items):
-            if not telegram(item, bot, chat):
+            item["delivery"] = telegram(item, bot, chat) or "failed"
+            if item["delivery"] == "failed":
                 print("Uyarı: Telegram gönderilemedi. Kayıt panelde saklandı.")
+        sent = Counter(item.get("delivery") for item in items)
+        print(f"Telegram | Video: {sent['video']} · Bağlantı: {sent['link']} · Hata: {sent['failed']}")
+    public = [{k: v for k, v in r.items() if k != "video_url"} for r in items]
+    save("docs/data.json", (public + archive)[:120])
+    save("seen.json", (seen + [r["post_id"] for r in items])[-2500:])
 
 
 if __name__ == "__main__":
