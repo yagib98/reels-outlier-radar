@@ -1,0 +1,32 @@
+name: Verify v4 saved data
+on: workflow_dispatch
+permissions: {}
+jobs:
+  inspect:
+    if: github.actor == 'yagib98' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Inspect
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        shell: python
+        run: |
+          import os, urllib.request, json, collections, re
+          def get(path):
+              req=urllib.request.Request("https://api.apify.com/v2/"+path,headers={"Authorization":"Bearer "+os.environ["APIFY_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=25) as res:
+                  return json.load(res)
+          for actor in ['apify~instagram-scraper','clockworks~tiktok-hashtag-scraper']:
+              runs=get('acts/'+actor+'/runs?desc=true&limit=5')['data']['items']
+              run,=[r for r in runs if '2026-12-28T22:10:53' <= r['startedAt'] <= '2026-12-28T22:11:26']
+              run=get('actor-runs/'+run['id'])['data']
+              print('RESULT',actor,run.get('usageTotalUsd'),run.get('chargedEventCounts'),run.get('usageUsd'))
+              rows=get('datasets/'+run['defaultDatasetId']+'/items?limit=90')
+              if actor.startswith('clockworks'):
+                  print('RESULT',list(rows[0].keys()))
+                  for k in rows[0]:
+                      if re.search('search|hashtag|input|query|source',k,re.I):
+                          print('RESULT',k,collections.Counter(str(r.get(k)) if len(str(r.get(k)))<100 and 'http' not in str(r.get(k)) else 'other' for r in rows).most_common(4))
+                  print('RESULT',collections.Counter('21+' if str(r.get('createTimeISO')) < '2026-12-07T22:11' else 'fresh' for r in rows))
+                  print('RESULT',[(k,type(v).__name__) for k,v in (rows[0].get('videoMeta') or {}).items()])
