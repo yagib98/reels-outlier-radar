@@ -1,0 +1,52 @@
+name: Telegram group lookup
+on: workflow_dispatch
+permissions: {}
+jobs:
+  lookup:
+    if: github.actor == 'yagib98' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read group metadata
+        shell: python
+        env:
+          BOT: ${{ secrets.TG_BOT_TOKEN }}
+        run: |
+          import os, json, urllib.request, urllib.error, base64, subprocess
+          pub = '-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAu8ZxaSENf+6pkR70Uwuk\nc0KGkxWyiBd1egka7zfBRrCVR9L3/EljmTGYvXNwb+KA7UQzcHxkTMsuz1Av+Act\nHTPMB2enzJ4x2glxzfEb7zOkq27e29w0r1AzIiaTOW61YCd6L4hIhmEMeBWCUICX\n+WzeYr+5UjBenX5POLuq/B2to3FH068wcV5SQ9V4d7Azfls7q4uwVlZY+Bl3XiNl\njLn/VsQsW8T940Z+cI55sBrBMTA1x6I9SKvHPHa8UpyRc58DhZXLoG+//ud90Ixs\nvqkgxEtk+BZO0qbKmrjqJKynjTfVl/7AcPhrPbAhfEuMpULfFcY98FoZQRgF0gqg\nV1YNwNswmBZeqCwJMmgK93buPIVUq2dT6aCbyEvjPGlxs6J0Lw51DlOpouql40cj\nMNCuI7FPUsIVgziHn0rrYYkA77urlbm0KHK9uCAg9c5L//K3Ngr6Aox1VW8O1JN3\nCWp9umSVl/BtFA/jKDQb4dX+Km34+JzaiUdz4P+PRM7HAgMBAAE=\n-----END PUBLIC KEY-----\n'
+          with open("public.pem","w") as f:
+              f.write(pub)
+          token=os.environ.pop("BOT")
+          try:
+              req=urllib.request.Request("https://api.telegram.org/bot"+token+"/getUpdates",data=b"limit=100&timeout=0")
+              with urllib.request.urlopen(req,timeout=20) as res:
+                  response=json.load(res)
+          except urllib.error.HTTPError as e:
+              print("TGSTATUS",e.code)
+              raise SystemExit(1)
+          except Exception:
+              print("TGSTATUS transport")
+              raise SystemExit(1)
+          groups={}
+          for update in response.get("result",[]):
+              for kind in ("my_chat_member","message","edited_message","chat_member","chat_join_request"):
+                  event=update.get(kind,{})
+                  chat=event.get("chat",{})
+                  cid=chat.get("id")
+                  if chat.get("type") not in ("group","supergroup") or not isinstance(cid,int) or cid>=0:
+                      continue
+                  if kind=="my_chat_member" and event.get("new_chat_member",{}).get("status") in ("left","kicked"):
+                      groups.pop(cid,None)
+                      continue
+                  if event.get("migrate_to_chat_id"):
+                      groups.pop(cid,None)
+                      cid=event["migrate_to_chat_id"]
+                  if event.get("migrate_from_chat_id"):
+                      groups.pop(event["migrate_from_chat_id"],None)
+                  if cid<0:
+                      groups[cid]=str(chat.get("title",""))[:55]
+          for cid,title in groups.items():
+              payload=json.dumps([cid,title],ensure_ascii=False).encode()
+              enc=subprocess.check_output(["openssl","pkeyutl","-encrypt","-pubin","-inkey","public.pem","-pkeyopt","rsa_padding_mode:oaep","-pkeyopt","rsa_oaep_md:sha256","-pkeyopt","rsa_mgf1_md:sha256"],input=payload)
+              print("GROUPBOX",base64.b64encode(enc).decode())
+          print("TGSTATUS done")
