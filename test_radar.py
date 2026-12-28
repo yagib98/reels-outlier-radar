@@ -387,7 +387,7 @@ class RadarTests(unittest.TestCase):
             self.assertEqual(len(payload["hashtags"]),2)
             return [dict(id="123",webVideoUrl="https://www.tiktok.com/@cook/video/123",
                          authorMeta={"fans":50000},playCount=900000,videoMeta={"duration":11},
-                         hashtags=[{"name":payload["hashtags"][0]}],text="Daily vlog",
+                         searchHashtag={"name":payload["hashtags"][0],"views":1300000000},hashtags=[],text="Daily vlog",
                          musicMeta={"musicOriginal":True},createTimeISO=NOW.isoformat())]
         scrape.side_effect=fake
         tags,rows=r.tiktok_scan(r.read("topics.json",dict),NOW,"test")
@@ -404,3 +404,12 @@ class RadarTests(unittest.TestCase):
         platform,key,pool,rows=r.sensor_scan([{"username":"diet","pool":"GLOBAL_EXPERT","platform":"instagram"}],NOW,"demo")
         self.assertEqual(scrape.call_args.args[1]["resultsLimit"],5)
         self.assertEqual(r.rank(rows,{key:pool},[],NOW)[0]["tag"],"@diet")
+
+    @patch("radar.time.sleep")
+    @patch("radar.requests.get")
+    def test_cost_settlement(self,get,sleep):
+        get.return_value.json.side_effect = [{"data":{"usageTotalUsd":v,"chargedEventCounts":{"result":30},"status":"SUCCEEDED"}} for v in (0,0.09)]
+        with redirect_stdout(io.StringIO()) as log:
+            r.report_charge(Mock(headers={"X-Apify-Actor-Run-Id":"demo"}),"demo","test",NOW)
+        self.assertIn("0.090000 USD",log.getvalue())
+        sleep.assert_called_once_with(3)

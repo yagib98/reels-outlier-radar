@@ -153,8 +153,15 @@ def report_charge(response, actor, token, started):
             if len(matches) != 1:
                 raise ValueError("run")
             run_id = matches[0]["id"]
-        run = lookup(f"actor-runs/{run_id}")
-        cost = number(run.get("usageTotalUsd"), -1)
+        for delay in (0, 3, 7, 12):
+            if delay:
+                time.sleep(delay)
+            run = lookup(f"actor-runs/{run_id}")
+            cost = number(run.get("usageTotalUsd"), -1)
+            if cost > 0 or not any((run.get("chargedEventCounts") or {}).values()):
+                break
+        if cost == 0 and any((run.get("chargedEventCounts") or {}).values()):
+            raise ValueError("pending")
         if cost < 0 or run.get("status") != "SUCCEEDED":
             raise ValueError("cost")
         print(f"{actor} çalışma maliyeti: {cost:.6f} USD")
@@ -416,7 +423,7 @@ def artificial(row):
 
 
 def relevant(row):
-    if row.get("isAd") is True or row.get("isSponsored") is True or "ad" in hashtags(row) or re.search(r"(?i)#ad\b", str(row.get("caption") or "")):
+    if row.get("isAd") is True or row.get("hasTikTokShopProduct") is True or row.get("isSponsored") is True or "ad" in hashtags(row) or re.search(r"(?i)#ad\b", str(row.get("caption") or "")):
         return False
     tokens = words(row.get("caption") or "") + words(" ".join(hashtags(row)))
     return not any(t in BLOCKED or t.startswith(("matematik","kimmilyoner","cekilis","giveaway","sponsored",
@@ -662,9 +669,12 @@ def tiktok_row(raw):
     tags = [h.get("name") if isinstance(h,dict) else h for h in row.get("hashtags") or []]
     media = row.get("mediaUrls") or []
     direct = media[0] if isinstance(media,list) and media else None
+    search = row.get("searchHashtag")
+    if isinstance(search, dict):
+        search = search.get("name")
     row.update(url=f"https://www.tiktok.com/@{name}/video/{code}", shortCode=code, id=code,
                ownerUsername=name, ownerFollowersCount=author.get("fans") or author.get("followerCount") or row.get("ownerFollowersCount"),
-               hashtag=row.get("searchHashtag") or row.get("hashtag"), hashtags=tags,
+               hashtag=search or row.get("hashtag") or row.get("input"), hashtags=tags,
                caption=row.get("text") or row.get("desc") or row.get("caption") or "",
                timestamp=stamp, videoDuration=meta.get("duration", row.get("duration",row.get("videoDuration"))),
                videoUrl=row.get("videoUrl") or direct or meta.get("originalDownloadAddr") or meta.get("downloadAddr") or meta.get("playAddr"),
