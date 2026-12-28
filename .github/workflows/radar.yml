@@ -1,0 +1,61 @@
+name: Outlier Reels Radar
+on:
+  schedule:
+    - cron: '0 6 * * 1,3,5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: reels-radar
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Yerel testler
+        run: python -m unittest -v
+      - name: Reels tara
+        id: scan
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python radar.py
+      - name: Yeni kayıtları sakla
+        id: save
+        if: "!cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure')"
+        run: |
+          git add seed_cache.json
+          if [[ "${{ steps.scan.outcome }}" == "success" ]]; then
+            git add docs/data.json seen.json
+            if ! git diff --cached --quiet -- docs/data.json; then
+              echo "panel=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Radar sonuçlarını güncelle"
+            git push
+          fi
+      - name: Pages derlemesini başlat
+        if: steps.save.outputs.panel == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent; then
+            echo "::warning::Pages derlemesi başlatılamadı. Pages kapalıysa bu uyarıyı yok sayabilirsiniz."
+            exit 1
+          fi
