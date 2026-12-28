@@ -83,7 +83,7 @@ details a{display:inline-block}
 <path d="M0 0V-72A72 72 0 0 1 62-36Z" fill="url(#beam)" stroke="none"/><path d="M0 0L62-36" stroke-width="2"/>
 <g fill="#64f2c3"><circle r="4"/><circle cx="36" cy="-26" r="3"/><circle cx="-29" cy="19" r="2" opacity=".5"/></g>
 </svg>
-<h2>Henüz uygun video yok</h2><p>Beslenme, çift hayatı, vlog, ev, makyaj ve kombin önerileri burada görünecek.</p>
+<h2>Henüz uygun video yok</h2><p>Beslenme, danışan diyalogları ve çift mizahı önerileri burada görünecek.</p>
 </div>
 </template>
 <script>
@@ -134,6 +134,11 @@ async function copy(r,mode){
   }
   toast('Prompt kopyalandı. Gemini’ye video dosyasını da ekle.');
 }
+function formatAge(hours){
+  if(!Number.isFinite(hours))return 'Yaş bilinmiyor';
+  const days=hours>=48;
+  return (days?hours/24:hours).toLocaleString('tr-TR',{minimumFractionDigits:1,maximumFractionDigits:1})+(days?' gün':' sa');
+}
 function card(r){
   const a=el('article',''),top=el('div','','row'),m=el('div','','metrics'),actions=el('div','','actions');
   a.dataset.pool=r.bucket;
@@ -153,8 +158,8 @@ function card(r){
     search.onclick=async()=>{try{await navigator.clipboard.writeText(code);toast('Telegram arama kodu kopyalandı')}catch{window.prompt('Telegram arama kodu',code)}};
     guide.append(search);
   }
-  const days=Math.floor((Date.now()-Date.parse(r.timestamp))/86400000);
-  top.append(el('span',platforms[r.platform],'badge'),el('span',pools[r.bucket],'badge'),el('span',days>0?days+' gün önce':'Bugün','muted'));
+  const hours=r.age_hours??(r.age_days*24);
+  top.append(el('span',platforms[r.platform],'badge'),el('span',pools[r.bucket],'badge'),el('span',formatAge(hours),'muted'));
   for(const key of r.categories)m.append(el('span',reasons[key]+(key==='OUTLIER'?' '+fmt(r.outlier_score)+'×':''),'badge'));
   m.append(el('strong','⚡ '+fmt(Math.round(r.views_per_hour))+'/saat'),el('span','⏱ '+duration(r)));
   if(r.audio_type==='music'||r.audio_type==='original')m.append(el('span',r.audio_type==='music'?'🎵 Müzik':'🎙 Orijinal ses'));

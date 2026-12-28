@@ -14,7 +14,7 @@ ACTIVE = {"a": "GLOBAL_COUPLE", "b": "TR_TREND"}
 
 
 def row(code, views, tag="a", **extra):
-    extra.setdefault("caption", "Healthy breakfast recipe")
+    extra.setdefault("caption", "Dietitian tips on eating habits")
     return dict(shortCode=code, videoPlayCount=views, hashtag=tag,
                 timestamp=(NOW-timedelta(days=1)).isoformat(), **extra)
 
@@ -385,7 +385,7 @@ class RadarTests(unittest.TestCase):
         def fake(name,payload,token,cap):
             self.assertEqual(payload["resultsPerPage"],15)
             self.assertEqual(len(payload["hashtags"]),2)
-            return [dict(id="123",webVideoUrl="https://www.tiktok.com/@cook/video/123",
+            return [dict(id="123",webVideoUrl="https://www.tiktok.com/@speaker/video/123",
                          authorMeta={"fans":50000},playCount=900000,videoMeta={"duration":11},
                          searchHashtag={"name":payload["hashtags"][0],"views":1300000000},hashtags=[],text="Daily vlog",
                          musicMeta={"musicOriginal":True},createTimeISO=NOW.isoformat())]
@@ -413,3 +413,44 @@ class RadarTests(unittest.TestCase):
             r.report_charge(Mock(headers={"X-Apify-Actor-Run-Id":"demo"}),"demo","test",NOW)
         self.assertIn("0.090000 USD",log.getvalue())
         sleep.assert_called_once_with(3)
+
+    def test_cooking_exclusion(self):
+        for fields in (dict(caption="HIGH PROTEIN LUNCH PREP ... something fresh, flavorful, and scoopable",
+                            authorMeta={"nickName":"MaKayla | Food + Fitness"}),
+                       dict(authorMeta={"nickName":"MaKayla | Food + Fitness"}),
+                       dict(author="ChefJane"),dict(ownerUsername="cook"),dict(ownerUsername="my_kitchen"),
+                       dict(description="2 çay kaşığı"),dict(caption="2tbsp"),
+                       dict(hashtags=["highproteinrecipes"]),dict(caption="Öğün hazırlığı"),
+                       dict(caption="Malzemeler",ownerUsername="diyetisyenchef")):
+            stats=r.Counter()
+            self.assertFalse(r.rank([row("x",1000000,**fields)],ACTIVE,[],NOW,stats), fields)
+            self.assertEqual(stats["cooking"],1)
+            with redirect_stdout(io.StringIO()) as log:
+                r.print_funnel(1,stats)
+            self.assertIn("Yemek / Tarif elenen: 1",log.getvalue())
+
+    def test_dietitian_speaking(self):
+        for name in ("diyetisyen_aydan","food_dietitian","nutritionist_chef","diyetisyenmutfak"):
+            item=row("x",1000000,ownerUsername=name,title="Öğle yemeğinde yapılan 3 protein hatası",
+                     caption="Lunch, yemek, beslenme ve porsiyon hakkında danışan diyaloğu")
+            self.assertTrue(r.rank([item],ACTIVE,[],NOW),name)
+
+    def test_brand_exclusion(self):
+        for fields in (dict(title="Teasing my husband"),dict(hashtags=["lingerie"]),
+                       dict(caption="#braPrank"),dict(videoTitle="Bel altı"),dict(caption="18+"),
+                       dict(caption="+18"),dict(caption="müstehcen"),dict(hashtags=["thirsttrap"])):
+            stats=r.Counter()
+            self.assertFalse(r.rank([row("x",1000000,**fields)],ACTIVE,[],NOW,stats))
+            self.assertEqual(stats["nsfw"],1)
+            with redirect_stdout(io.StringIO()) as log:
+                r.print_funnel(1,stats)
+            self.assertIn("Marka uyumsuz / NSFW elenen: 1",log.getvalue())
+        self.assertIsNone(r.exclusion({"caption":"butterfly button advice"}))
+
+    @patch("radar.requests.post")
+    def test_age_in_telegram(self,post):
+        item,=r.rank([row("x",1000000)],ACTIVE,[],NOW)
+        for hours,label in ((309.86,"12,9 gün"),(14.5,"14,5 sa"),(48,"2,0 gün"),(3.5,"3,5 sa")):
+            item["age_hours"]=hours
+            r.telegram(item,"test","-42")
+            self.assertIn(label,post.call_args.kwargs["data"]["text"])

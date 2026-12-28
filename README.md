@@ -1,6 +1,6 @@
 # v4.0 — Global Arbitraj + Trend & Outlier Radarı
 
-Pazartesi, çarşamba ve cuma 09.00 Türkiye saatiyle planlanır. Actions yoğunluğu gecikmeye neden olabilir. Her turda Instagram’da çift, uzman ve TR havuzlarından ikişer etiket seçilir. Uzman havuzunda beslenme ve yaşam tarzı dönüşümlü çiftler halinde tutulur. TikTok için bir global çift ve bir global uzman etiketi seçilir. Global etiketler erken keşif amaçlıdır. Coğrafyayı veya 2–4 haftalık öncülüğü kanıtlamaz.
+Pazartesi, çarşamba ve cuma 09.00 Türkiye saatiyle planlanır. Actions yoğunluğu gecikmeye neden olabilir. Her turda Instagram’da çift, uzman ve TR havuzlarından ikişer etiket seçilir. Uzman havuzunda konuşmalı beslenme önerileri ile danışan ve meslek diyalogları eşleştirilir. Çift havuzu günlük hayat ve evlilik mizahına odaklanır. TikTok için bir global çift ve bir global uzman etiketi seçilir. Global etiketler erken keşif amaçlıdır. Coğrafyayı veya 2–4 haftalık öncülüğü kanıtlamaz.
 
 ## Yaklaşık 10 dakikada kurulum
 
@@ -42,6 +42,12 @@ Ortak filtrelerden sonra aşağıdaki kategorilerden biri yeterlidir. Aynı vide
 - Trend en fazla 72 saattir. Hız, toplam izlenmenin en az iki saat kabul edilen yaşa bölümüdür. Anlık hız değişimini ölçmez.
 - Outlier için aynı platform ve etikette en az üç geçerli tekil video, pozitif medyan ve en az 2,2 kat izlenme gerekir. Küçük hesap için mevcut kayıttaki takipçi sayısı 1.000–150.000 aralığında ve izlenme en az üç katı olmalıdır. Ek profil çağrısı yapılmaz.
 - Fotoğraf, carousel, gelecekteki veya bozuk tarihler, bilinen süresi 7–90 saniye dışında kalanlar, açık reklam, çekiliş ve bariz spam elenir. Konu uyarlamasına izin verilir. AI bayrağı, animasyon ya da üretim aracı etiketleri ve hesap adı sinyalleri ayrı sayılır. AI, yapay zeka, ChatGPT ve Claude tek başına engellenmez. Görüntü analizi yapılmadığı için işaretsiz animasyonlar geçebilir.
+
+### İçerik ve marka filtreleri
+
+- **Yemek / Tarif elenen** sayacı tarif, malzeme, ölçü veya yemek hazırlığı sinyallerini ve yemek odaklı hesapları kapsar. Hesap adında dietitian, nutritionist veya diyetisyen de varsa tek başına hesap adı eleme nedeni olmaz. Protein, lunch, yemek ve beslenme sözcükleri tek başına engellenmez.
+- **Marka uyumsuz / NSFW elenen** sayacı açıklama, başlık ve etiketlerdeki bel altı şaka ve müstehcen tıklama tuzaklarını kapsar. Bu metin kuralları görsel inceleme yapmaz. Birden fazla eşleşme varsa ilk eleme nedeni AI/animasyon, yemek metni, marka, yemek hesabı sırasıyla kaydedilir.
+- Yeni taramalarda bu videolar medyana ve bildirimlere girmez. Eski panel kayıtları korunur. Telegram ve panel tarama anındaki yaşı 48 saatten itibaren gün, daha kısa sürelerde saat olarak bir ondalıkla gösterir.
 
 ## Kaynaklar ve 5 USD bütçe
 

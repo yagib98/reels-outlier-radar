@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -327,10 +327,11 @@ def video_metrics(row):
 
 # Sorgu etiketini ve kullanıcı adını konu kanıtı olarak kullanma.
 TOPIC_WORDS = {
-    "Beslenme": "diyetisyen diyet beslen protein kalori sagliklitarif highprotein sagliklibeslen kahvalti ogun "
+    "Beslenme": "surdurulebilirbeslenme diyetisyen diyet beslen protein kalori sagliklitarif highprotein sagliklibeslen kahvalti ogun "
                  "yemek salata atistirmalik mutfak registereddietitian dietitian dietician nutrition realisticnutrition mealprep mealplan "
                  "breakfast lunch dinner recipe healthyfood whatieatinaday wieiad snack grocery "
                  "receta nutricion ernahrung alimentation",
+    "Uzman": "therapisthumor therapistpov clientpov clientstories smallbusinesspov dietitianpov nutritionisttips danisan klinik",
     "Çift": "kocam kocan karim karikoca evlilik evliy ciftmizah sevgilim couple husband wife "
             "marriage married newlywed spouse dateweekend datenight boyfriend girlfriend pareja ehepaar",
     "Günlük yaşam": "vlog minivlog gunlukvlog dailyvlog dayinmylife dayinthelife spendthedaywithme "
@@ -422,6 +423,57 @@ def artificial(row):
     return any("".join(tokens[i:i+n]) in AI_TERMS for i in range(len(tokens)) for n in range(1, 5))
 
 
+COOKING = re.compile(
+    r"\b(?:(?:meal|lunch|dinner|breakfast|food)\s*prep(?:ping)?|(?:easy|healthy|highprotein)?recipes?"
+    r"|ingredients|directions|preheat|bake\s*at|simmer|marinate|chop|dice|dressing|sauce|scoopable"
+    r"|air\s*fryer|cook\s*with\s*me|what\s*i\s*eat\s*in\s*a\s*day|wieiad|full\s*day\s*of\s*eating"
+    r"|(?:pratik|fit|yemek|sos|saglikli)?tarif(?:i|ler\w*|im|ini)?|malzemeler|yapilisi|hazirlanisi"
+    r"|ogun\s*hazirligi|yemek\s*hazirlama|mutfakta|firinda|tavada|pisir\w*|kavur\w*"
+    r"|(?:yemek|tatli|cay)\s*kasigi|su\s*bardagi)\b|(?<![a-z])(?:tbsp|tsp)s?\b"
+)
+UNSAFE = re.compile(
+    r"\b(?:teasing\s*(?:my\s*)?husband|lingerie|bra\s*prank|clear\s*bra|bikini|spicy|nsfw"
+    r"|onlyfans|sexy|thirst\s*trap|boobs|butt|bedroom\s*humor|dirty\s*humor|mustehcen|bel\s*alti)\b"
+)
+FOOD_ACCOUNT = re.compile("food|kitchen|cook|chef|recipe|eats|mealprep|mutfak|tarif|lezzet")
+EXPERT_ACCOUNT = re.compile("dietitian|nutritionist|diyetisyen")
+
+
+def exclusion(row):
+    """Tek kayıt için ilk eleme nedenini döndür. Arama etiketi kanıt sayılmaz."""
+    if artificial(row):
+        return "ai"
+    raw = "\n".join(str(row.get(k) or "") for k in
+                    ("caption", "title", "videoTitle", "description", "desc", "text"))
+    tags = row.get("hashtags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    raw += "\n" + "\n".join(str(h.get("name", "") if isinstance(h, dict) else h)
+                            for h in tags if isinstance(h, (str,dict)))
+    text = "\n".join(" ".join(words(line)) for line in raw.splitlines())
+    if COOKING.search(text):
+        return "cooking"
+    if UNSAFE.search(text) or re.search(r"(?<!\d)18\s*\+|\+\s*18(?!\d)", raw):
+        return "nsfw"
+    names = [row.get("ownerUsername"), row.get("ownerFullName")]
+    for field in ("author", "authorMeta"):
+        author = row.get(field)
+        if isinstance(author, dict):
+            names.extend(author.get(k) for k in ("name", "nickName", "nickname", "uniqueId"))
+        elif isinstance(author, str):
+            names.append(author)
+    profile = " ".join("".join(words(name)) for name in names if name)
+    if FOOD_ACCOUNT.search(profile) and not EXPERT_ACCOUNT.search(profile):
+        return "cooking"
+    return None
+
+
+def format_age(hours):
+    value, unit = (hours / 24, "gün") if hours >= 48 else (hours, "sa")
+    rounded = Decimal(str(value)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return f"{rounded} {unit}".replace(".", ",")
+
+
 def relevant(row):
     if row.get("isAd") is True or row.get("hasTikTokShopProduct") is True or row.get("isSponsored") is True or "ad" in hashtags(row) or re.search(r"(?i)#ad\b", str(row.get("caption") or "")):
         return False
@@ -450,14 +502,15 @@ def classify(pool, views, hours, followers, median):
 def print_funnel(tag_count, stats, platform="instagram"):
     print(f"Filtre Hunisi Özeti | {platform} | Taranan etiket: {tag_count} | no_items: {stats['no_items']}")
     for key, label in [("raw","Ham kayıt"),("valid","Geçerli API kaydı"),("video","Video/Reels"),
-                       ("ai","AI/Animasyon elenen"),("matched","Kaynak ve kimlik eşleşmesi"),
+                       ("ai","AI/Animasyon elenen"),("nsfw","Marka uyumsuz / NSFW elenen"),
+                       ("cooking","Yemek / Tarif elenen"),("matched","Kaynak ve kimlik eşleşmesi"),
                        ("unique","Kaynak içinde tekil"),("age","Yaş geçen"),("duration","Süre geçen"),
                        ("relevant","Konu/spam geçen"),("eligible","Kategori geçen"),("new","Tekil yeni")]:
         print(f"  {label}: {stats[key]}")
     print("Yaş dağılımı | " + " · ".join(f"{key}: {stats[key]}" for key in AGE_LABELS))
     print("Yeni rozetler | " + " · ".join(f"{k}: {stats[k]}" for k in REASONS))
     if not stats["new"]:
-        stages = ["raw","valid","video","human","matched","unique","age","duration","relevant","eligible","new"]
+        stages = ["raw","valid","video","human","brand_safe","non_recipe","matched","unique","age","duration","relevant","eligible","new"]
         loss, key = max(((stats[a]-stats[b], b) for a,b in zip(stages,stages[1:])), key=lambda x:x[0])
         print(f"Kalibrasyon uyarısı: En çok eleme {key} ({loss})" if loss else "Kalibrasyon uyarısı: Ham kayıt yok.")
 
@@ -490,14 +543,17 @@ def rank(rows, tag_bucket_map, seen, now, stats=None, platform="instagram"):
         if metrics is None:
             continue
         stats["video"] += 1
-        if artificial(row):
-            stats["ai"] += 1
+        reason = exclusion(row)
+        if reason:
+            stats[reason] += 1
             continue
         videos.append((row,*metrics))
         code, uid = identity(row)
         if code and uid:
             codes[uid] = code
-    stats["human"] = len(videos)
+    stats["human"] = stats["video"] - stats["ai"]
+    stats["brand_safe"] = stats["human"] - stats["nsfw"]
+    stats["non_recipe"] = len(videos)
     for row, views, duration in videos:
         t = row.get("_sensor") or source(row, tag_bucket_map)
         code, uid = identity(row)
@@ -606,7 +662,7 @@ def telegram(item, token, chat):
     label = "🎵 TikTok" if tt else "📸 IG"
     link = "TikTok Aç" if tt else "Reels Aç"
     message = (f"<b>{label} | {BADGES[item['bucket']]} | {badges}</b>\n"
-               f"{item['views']:,} izlenme · ⚡ {item['views_per_hour']:,.0f}/saat · {item['age_hours']:g} sa · {duration} {audio}\n"
+               f"{item['views']:,} izlenme · ⚡ {item['views_per_hour']:,.0f}/saat · {format_age(item['age_hours'])} · {duration} {audio}\n"
                f"{html.escape(item['tag'] if item['tag'].startswith('@') else '#'+item['tag'])} · @{html.escape(item['username'])}\n"
                f"<a href=\"{item['url']}\">{link} ↗</a> · <a href=\"{panel}\">Prompt kartı</a>\n"
                f"Radar kodu <code>{code}</code>\n{html.escape(item['caption'][:180])}")
