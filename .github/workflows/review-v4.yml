@@ -1,0 +1,63 @@
+name: Process saved TikTok records
+on: workflow_dispatch
+permissions: {contents: write}
+jobs:
+  inspect:
+    if: github.run_attempt == '1' && github.actor == 'yagib98' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install -r requirements.txt
+      - name: Inspect
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        shell: python
+        run: |
+          import os, urllib.request, json, collections, re
+          def get(path):
+              req=urllib.request.Request("https://api.apify.com/v2/"+path,headers={"Authorization":"Bearer "+os.environ["APIFY_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=25) as res:
+                  return json.load(res)
+          import sys,time
+          sys.path.insert(0,'.')
+          import radar as r
+          runs=get('acts/clockworks~tiktok-hashtag-scraper/runs?desc=true&limit=5')['data']['items']
+          run,=[r0 for r0 in runs if '2026-12-28T22:10:53' <= r0['startedAt'] <= '2026-12-28T22:11:26']
+          rows=get('datasets/'+run['defaultDatasetId']+'/items?limit=30')
+          assert len(rows)==30
+          old=r.read('docs/data.json')
+          seen=r.read('seen.json')
+          assert len(old)==3 and all(i.get('delivery')=='video' for i in old)
+          stats=collections.Counter()
+          items=r.rank(r.tt_rows(rows),{'couplevlog':'GLOBAL_COUPLE','highproteinrecipes':'GLOBAL_EXPERT'},seen,r.datetime.fromisoformat('2026-12-28T22:11:20+00:00'),stats,'tiktok')
+          print('RESULT',dict(stats))
+          r.print_funnel(2,stats,'tiktok')
+          print('RESULT',len(items),'MP4 URLs',sum(bool(i['video_url']) for i in items))
+          chosen=[]
+          counts=collections.Counter(i['bucket'] for i in old)
+          for i in items:
+              if counts[i['bucket']]<2:
+                  chosen.append(i)
+                  counts[i['bucket']]+=1
+          chosen.extend(i for i in items if i not in chosen)
+          for i in chosen[:3]:
+              i['delivery']=r.telegram(i,os.environ['TG_BOT_TOKEN'],os.environ['TG_CHAT_ID']) or 'failed'
+              print('RESULT',i['post_id'],i['delivery'])
+              time.sleep(3.1)
+          if items:
+              public=[{k:v for k,v in i.items() if k!='video_url'} for i in items]
+              r.save('docs/data.json',(public+old)[:120])
+              r.save('seen.json',(seen+[i['post_id'] for i in items])[-2500:])
+
+      - name: Save corrected results
+        run: |
+          git add docs/data.json seen.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "v4 tek taramasının düzeltilmiş TikTok sonuçları"
+            git push
+          fi
