@@ -7,6 +7,7 @@ import re
 import statistics
 import subprocess
 import tempfile
+import time
 import unicodedata
 from decimal import Decimal
 from collections import Counter, defaultdict
@@ -17,23 +18,27 @@ from urllib.parse import unquote, urlsplit
 import requests
 
 ROOT = Path(__file__).resolve().parent
-MAX_AGE_DAYS = 7
-MIN_DURATION_SEC, MAX_DURATION_SEC = 12, 65
+MAX_AGE_DAYS = 21
+MIN_DURATION_SEC, MAX_DURATION_SEC = 7, 90
 MIN_OUTLIER_SCORE = 2.2
-MIN_VIEWS_TR, MIN_VIEWS_GLOBAL = 20000, 45000
-RESULTS_PER_TAG = 14
+RESULTS_PER_TAG = 15
 MONTH_LIMIT = Decimal("5.00")
-SCAN_CAP = Decimal("0.31")
+SCAN_CAP = Decimal("0.245")
+TT_CAP = Decimal("0.09")
 SEED_CAP = Decimal("0.01")
-RUN_CAP = SCAN_CAP + SEED_CAP
-MAX_RESULTS = 112
-TAGS_PER_RUN = 8
+SENSOR_CAP = Decimal("0.015")
+RUN_CAP = Decimal("0.35")
+TAGS_PER_RUN = 6
 TOP_N_TO_TELEGRAM = 6
 STOP_TAGS = set("reels reel instagram fyp foryou kesfet keşfet viral trending explore instagood video funny comedy love life fitness diet".split())
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"}
-BADGES = {"GLOBAL_COUPLE": "🌍 GLOBAL ÇİFT ARBİTRAJI",
-          "GLOBAL_EXPERT": "🩺 GLOBAL UZMAN / FORMAT", "GLOBAL_LIFESTYLE": "✨ GLOBAL YAŞAM", "TR": "🇹🇷 TR TREND"}
-QUOTAS = {"global_couple": 2, "global_expert": 2, "global_lifestyle": 2, "tr": 2}
+BADGES = {"GLOBAL_COUPLE": "🌍 Global Çift", "GLOBAL_EXPERT": "🩺 Global Uzman", "TR_TREND": "🇹🇷 TR Trend"}
+REASONS = {"TRENDING": "🚀 Yükselen Trend", "VIRAL": "🔥 Viral", "OUTLIER": "💎 Outlier", "SMALL_CREATOR": "🌱 Küçük Hesap"}
+QUOTAS = {"global_couple": 2, "global_expert": 2, "tr_trend": 2}
+# Gün, saatlik hız, trend tabanı, viral, outlier tabanı, küçük hesap tabanı
+RULES = {"GLOBAL_COUPLE": (21, 15000, 50000, 750000, 45000, 60000),
+         "GLOBAL_EXPERT": (21, 4000, 20000, 200000, 20000, 30000),
+         "TR_TREND": (14, 4000, 20000, 200000, 20000, 25000)}
 REEL = re.compile(r"https?://(?:www\.|m\.)?instagram\.com/reel/([A-Za-z0-9_-]{1,64})/?(?:[?#].*)?", re.I)
 
 
@@ -86,7 +91,7 @@ def rotation(topics, now):
     return active, known
 
 
-def reserve_budget(token, now, *, check_only=False):
+def reserve_budget(token, now, *, check_only=False, cap=RUN_CAP):
     """Kullanım bilgisi olmadan ücretli çağrı yapma. Hesap bakiyesini yayımlama."""
     response = requests.get("https://api.apify.com/v2/users/me/limits",
                             headers={"Authorization": f"Bearer {token}"}, timeout=30, allow_redirects=False)
@@ -109,13 +114,13 @@ def reserve_budget(token, now, *, check_only=False):
             recent.append(entry)
     reserved = sum(Decimal(str(e["cents"])) for e in recent) / Decimal(100)
     remaining = min(MONTH_LIMIT - reserved, min(MONTH_LIMIT, Decimal(str(limit))) - Decimal(str(used)))
-    if remaining < RUN_CAP:
+    if remaining < cap:
         print("Bütçe sınırı: güvenli pay yetersiz. Apify aktörü çalıştırılmadı.")
         return False
     if check_only:
         print("Bütçe kontrolü geçti. Rezervasyon yapılmadı, aktör çağrılmadı.")
         return True
-    recent.append({"at": now.isoformat(), "cents": int(RUN_CAP * 100)})
+    recent.append({"at": now.isoformat(), "cents": int(cap * 100)})
     save("budget.json", recent)
     if os.getenv("RADAR_PERSIST_BUDGET") == "1":
         # Push reddedilirse veya araya başka çalışma girerse aktörleri başlatma.
@@ -129,7 +134,7 @@ def reserve_budget(token, now, *, check_only=False):
 def search_payload(active):
     return {"directUrls": [f"https://www.instagram.com/explore/tags/{t}/" for t in active],
             "resultsType": "posts", "onlyPostsNewerThan": f"{MAX_AGE_DAYS} days",
-            "resultsLimit": min(RESULTS_PER_TAG, MAX_RESULTS // len(active))}
+            "resultsLimit": RESULTS_PER_TAG}
 
 
 def report_charge(response, actor, token, started):
@@ -143,7 +148,7 @@ def report_charge(response, actor, token, started):
     try:
         run_id = response.headers.get("X-Apify-Actor-Run-Id")
         if not run_id:
-            runs = lookup(f"acts/apify~{actor}/runs?desc=true&limit=5")["items"]
+            runs = lookup(f"acts/{actor}/runs?desc=true&limit=5")["items"]
             matches = [r for r in runs if datetime.fromisoformat(r["startedAt"]) >= started - timedelta(seconds=3)]
             if len(matches) != 1:
                 raise ValueError("run")
@@ -152,16 +157,17 @@ def report_charge(response, actor, token, started):
         cost = number(run.get("usageTotalUsd"), -1)
         if cost < 0 or run.get("status") != "SUCCEEDED":
             raise ValueError("cost")
-        print(f"Apify çalışma maliyeti: {cost:.6f} USD")
+        print(f"{actor} çalışma maliyeti: {cost:.6f} USD")
     except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
-        print("Apify çalışma maliyeti doğrulanamadı.")
+        print(f"{actor} çalışma maliyeti doğrulanamadı.")
 
 
-def scrape(actor, payload, token):
-    url = f"https://api.apify.com/v2/acts/apify~{actor}/run-sync-get-dataset-items"
+def scrape(actor, payload, token, cap=None):
+    actor = actor if "~" in actor or (len(actor) == 17 and actor.isalnum()) else "apify~" + actor
+    url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
     started = datetime.now(timezone.utc)
     response = requests.post(url, headers={"Authorization": f"Bearer {token}"},
-                             params={"maxTotalChargeUsd": str(SEED_CAP if payload["resultsType"] == "details" else SCAN_CAP)},
+                             params={"maxTotalChargeUsd": str(cap or (SEED_CAP if payload.get("resultsType") == "details" else SCAN_CAP))},
                              json=payload, timeout=300, allow_redirects=False)
     response.raise_for_status()
     if os.getenv("GITHUB_ACTIONS") == "true":
@@ -170,14 +176,14 @@ def scrape(actor, payload, token):
     if not isinstance(rows, list):
         raise ValueError("Apify")
     valid = [r for r in rows if isinstance(r, dict) and not r.get("error")]
-    if rows and not valid and payload["resultsType"] == "details":
+    if rows and not valid and payload.get("resultsType") == "details":
         raise ValueError("Apify")
     if len(valid) != len(rows):
         print(f"{actor}: {len(rows)-len(valid)} hatalı kayıt atlandı.")
     return rows
 
 
-SEED_POOLS = {"GLOBAL_LIFESTYLE": "GLOBAL_LIFESTYLE", "GLOBAL_COUPLE": "GLOBAL_COUPLE", "GLOBAL_EXPERT": "GLOBAL_EXPERT", "TR_TREND": "TR"}
+SEED_POOLS = {**{k:k for k in BADGES}, "GLOBAL_LIFESTYLE":"GLOBAL_EXPERT", "TR":"TR_TREND"}
 
 
 def seed_url(value):
@@ -383,130 +389,179 @@ def measured_age(row, now, stats):
         return None
     index = sum(days > edge for edge in (1, 3, 7, 14, 30))
     stats[AGE_LABELS[index]] += 1
-    return max(days, 0.25)
+    return days
 
 
-def print_funnel(tag_count, stats):
-    stages = [
-        ("raw", "Ham kayıt"), ("valid", "Geçerli API kaydı"), ("video", "Video/Reels"),
-        ("matched", "Etiket ve kimlik eşleşmesi"), ("unique", "Etiket içinde tekil"),
-        ("age", f"Yaş (son {MAX_AGE_DAYS} gün)"),
-        ("relevant", "Aydan Bilgin konu eşleşmesi"),
-        ("duration", f"Süre ({MIN_DURATION_SEC}–{MAX_DURATION_SEC} sn veya bilinmiyor)"),
-        ("views", f"Minimum izlenme (TR {MIN_VIEWS_TR:,} / Global {MIN_VIEWS_GLOBAL:,})".replace(",", ".")),
-        ("baseline", "Hesaplanabilir medyan"), ("outlier", f"Medyan (en az {MIN_OUTLIER_SCORE}x)"),
-        ("unseen", "Daha önce görülmemiş"), ("new", "Tekil yeni outlier")]
-    print(f"Filtre Hunisi Özeti | Taranan etiket: {tag_count}")
-    losses = {}
-    previous = stats["raw"]
-    for key, label in stages:
-        count = stats[key]
-        losses[label] = previous - count
-        print(f"  {label}: {count} (elenen {losses[label]})")
-        previous = count
+AI_TERMS = set("animasyon animation 3danimasyon 2danimation 3danimation cartoon cizgifilm karikatur pixar pixarstyle disneyai cgi stopmotion anime aivideo aianimation aigenerated aiart aislop yapayzekaanimasyon yapayzekaileuretildi aiileuretildi madewithai klingai soraai runwayml veo2 veo3 hailuo minimax pikalabs lumaai midjourney leonardoai".split())
+AI_KEYS = {"genaidetectionmethod", "isaigenerated", "aiinfo", "aigcdescription", "isaigc",
+           "isgeneratedwithai", "isai", "aigenerated", "isailabelled", "aigclabel"}
+
+
+def flagged(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k.lower().replace("_", "") in AI_KEYS and v and str(v).strip().lower() not in ("", "0", "none", "false", "null"):
+                return True
+            if isinstance(v, dict) and flagged(v):
+                return True
+    return False
+
+
+def artificial(row):
+    author = " ".join("".join(words(row.get(k) or "")) for k in ("ownerUsername","author"))
+    if flagged(row) or re.search("animasyon|animation|cartoon|toon|aivideo|aiart|karikatur", author):
+        return True
+    tokens = words(row.get("caption") or "") + words(" ".join(hashtags(row)))
+    return any("".join(tokens[i:i+n]) in AI_TERMS for i in range(len(tokens)) for n in range(1, 5))
+
+
+def relevant(row):
+    if row.get("isAd") is True or row.get("isSponsored") is True or "ad" in hashtags(row) or re.search(r"(?i)#ad\b", str(row.get("caption") or "")):
+        return False
+    tokens = words(row.get("caption") or "") + words(" ".join(hashtags(row)))
+    return not any(t in BLOCKED or t.startswith(("matematik","kimmilyoner","cekilis","giveaway","sponsored",
+                    "reklam","indirimkodu","promocode","betting","crypto","onlyfans","kazancgaranti"))
+                   or t in ("spam","isbirligi","kpss","yks","forex") for t in tokens)
+
+
+def classify(pool, views, hours, followers, median):
+    _, speed, floor, viral, outlier, small = RULES[pool]
+    velocity = views / max(hours, 2.0)
+    ratio = views / median if median > 0 else None
+    reasons = []
+    if hours <= 72 and views >= floor and velocity >= speed:
+        reasons.append("TRENDING")
+    if views >= viral:
+        reasons.append("VIRAL")
+    if ratio is not None and ratio >= MIN_OUTLIER_SCORE and views >= outlier:
+        reasons.append("OUTLIER")
+    if followers is not None and 1000 <= followers <= 150000 and views >= small and views >= followers * 3:
+        reasons.append("SMALL_CREATOR")
+    return reasons, velocity, ratio
+
+
+def print_funnel(tag_count, stats, platform="instagram"):
+    print(f"Filtre Hunisi Özeti | {platform} | Taranan etiket: {tag_count} | no_items: {stats['no_items']}")
+    for key, label in [("raw","Ham kayıt"),("valid","Geçerli API kaydı"),("video","Video/Reels"),
+                       ("ai","AI/Animasyon elenen"),("matched","Kaynak ve kimlik eşleşmesi"),
+                       ("unique","Kaynak içinde tekil"),("age","Yaş geçen"),("duration","Süre geçen"),
+                       ("relevant","Konu/spam geçen"),("eligible","Kategori geçen"),("new","Tekil yeni")]:
+        print(f"  {label}: {stats[key]}")
     print("Yaş dağılımı | " + " · ".join(f"{key}: {stats[key]}" for key in AGE_LABELS))
+    print("Yeni rozetler | " + " · ".join(f"{k}: {stats[k]}" for k in REASONS))
     if not stats["new"]:
-        stage = max(losses, key=losses.get)
-        reason = f"En çok eleme {stage} aşamasında ({losses[stage]} kayıt)." if stats["raw"] else "Apify ham kayıt döndürmedi."
-        print(f"Kalibrasyon uyarısı: {reason}")
+        stages = ["raw","valid","video","human","matched","unique","age","duration","relevant","eligible","new"]
+        loss, key = max(((stats[a]-stats[b], b) for a,b in zip(stages,stages[1:])), key=lambda x:x[0])
+        print(f"Kalibrasyon uyarısı: En çok eleme {key} ({loss})" if loss else "Kalibrasyon uyarısı: Ham kayıt yok.")
 
 
-def rank(rows, tag_bucket_map, seen, now, stats=None):
+def audio_type(row):
+    music = row.get("musicMeta") or row.get("musicInfo") or row.get("music") or {}
+    if isinstance(music,dict):
+        original = music.get("musicOriginal", music.get("uses_original_audio", music.get("isOriginal")))
+        if original is True or row.get("audioType") == "original":
+            return "original"
+        if original is False or music.get("musicName") or music.get("song_name") or row.get("audioType") == "music":
+            return "music"
+    return "unknown"
+
+
+def rank(rows, tag_bucket_map, seen, now, stats=None, platform="instagram"):
     if stats is None:
         stats = Counter()
     stats.clear()
     stats["raw"] = len(rows)
-    rows = [r for r in rows if isinstance(r, dict) and not r.get("error")]
+    stats["no_items"] = sum(isinstance(r,dict) and r.get("error")=="no_items" for r in rows)
+    rows = [r for r in rows if isinstance(r,dict) and not r.get("error")]
     stats["valid"] = len(rows)
     groups = defaultdict(dict)
     seen = set(map(str, seen))
-    videos = []
     codes = {}
+    videos = []
     for row in rows:
         metrics = video_metrics(row)
         if metrics is None:
             continue
-        videos.append((row, *metrics))
+        stats["video"] += 1
+        if artificial(row):
+            stats["ai"] += 1
+            continue
+        videos.append((row,*metrics))
         code, uid = identity(row)
         if code and uid:
             codes[uid] = code
-    stats["video"] = len(videos)
+    stats["human"] = len(videos)
     for row, views, duration in videos:
-        t = source(row, tag_bucket_map)
+        t = row.get("_sensor") or source(row, tag_bucket_map)
         code, uid = identity(row)
         key = code or codes.get(uid) or uid
         shortcode = code or codes.get(uid) or media_code(uid)
-        if not t or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", shortcode):
+        if t not in tag_bucket_map or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", shortcode):
             continue
+        if platform == "tiktok":
+            key = "tt_" + shortcode
         stats["matched"] += 1
         if key not in groups[t] or views > groups[t][key][0]:
-            groups[t][key] = (views, row, uid, duration, shortcode)
+            groups[t][key] = (views,row,uid,duration,shortcode)
 
     best = {}
-    for t, group in groups.items():
+    for t,group in groups.items():
         stats["unique"] += len(group)
-        # Yaş ve eşik filtreleri medyanın örneklemini değiştirmemeli.
-        median = statistics.median(entry[0] for entry in group.values()) if len(group) >= 3 else 0
-        bucket = tag_bucket_map[t]
-        for key, (views, row, uid, duration, shortcode) in group.items():
-            age = measured_age(row, now, stats)
-            if age is None or age > MAX_AGE_DAYS:
+        pool = tag_bucket_map[t]
+        eligible = []
+        for key,(views,row,uid,duration,code) in group.items():
+            age = measured_age(row,now,stats)
+            if age is None or age > RULES[pool][0]:
                 continue
             stats["age"] += 1
-            category = topic(row)
-            if not category:
-                continue
-            stats["relevant"] += 1
             if duration is not None and not MIN_DURATION_SEC <= duration <= MAX_DURATION_SEC:
                 continue
             stats["duration"] += 1
-            if views < (MIN_VIEWS_TR if bucket == "TR" else MIN_VIEWS_GLOBAL):
+            if not relevant(row):
                 continue
-            stats["views"] += 1
-            if median <= 0:
+            stats["relevant"] += 1
+            eligible.append((key,views,row,uid,duration,code,age))
+        median = statistics.median(v[1] for v in eligible) if len(eligible)>=3 and not t.startswith("@") else 0
+        for key,views,row,uid,duration,code,age in eligible:
+            followers = number(row.get("ownerFollowersCount"),None)
+            reasons, velocity, ratio = classify(pool,views,age*24,followers,median)
+            if not reasons:
                 continue
-            stats["baseline"] += 1
-            score = round(views / median, 2)
-            if score < MIN_OUTLIER_SCORE:
+            stats["eligible"] += 1
+            if key in seen or (platform=="instagram" and (uid in seen or code in seen)):
                 continue
-            stats["outlier"] += 1
-            if key in seen or uid in seen or shortcode in seen:
-                continue
-            stats["unseen"] += 1
-            daily = int(views / age)
-            followers = number(row.get("ownerFollowersCount"), None)
-            small = followers is not None and 0 <= followers < 150000
-            points = daily * score * (1.25 if small else 1.0)
+            points = velocity * (1 + math.log1p(ratio or 0)) * (1.25 if "SMALL_CREATOR" in reasons else 1)
             if key in best and best[key]["rank_score"] >= points:
                 continue
-            likes, comments = (max(0, number(row.get(k))) for k in ("likesCount", "commentsCount"))
-            url = f"https://www.instagram.com/reel/{shortcode}/"
-            best[key] = dict(post_id=key, tag=t, bucket=bucket, views=views, duration=duration,
-                             timestamp=row["timestamp"], category=category, age_days=round(age, 2), outlier_score=score,
-                             views_per_day=daily, rank_score=points, ownerFollowersCount=followers,
-                             is_small_creator=small, engagement_rate=round((likes + comments * 3) / max(views, 1) * 100, 2),
-                             username=str(row.get("ownerUsername") or "bilinmiyor")[:40],
-                             caption=str(row.get("caption") or ""), url=url, video_url=row.get("videoUrl"))
+            likes, comments = (max(0,number(row.get(k))) for k in ("likesCount","commentsCount"))
+            url = row["url"] if platform=="tiktok" else f"https://www.instagram.com/reel/{code}/"
+            best[key] = dict(post_id=key, tag=t, bucket=pool, platform=platform, categories=reasons,
+                audio_type=audio_type(row), views=views, duration=duration, timestamp=row["timestamp"],
+                category=topic(row) or "Uyarlanabilir format", age_days=round(age,3), age_hours=round(age*24,2),
+                outlier_score=round(ratio,2) if ratio is not None else None, views_per_hour=velocity,
+                views_per_day=int(velocity*24), rank_score=points, ownerFollowersCount=followers,
+                is_small_creator="SMALL_CREATOR" in reasons, engagement_rate=round((likes+comments*3)/views*100,2),
+                username=str(row.get("ownerUsername") or "bilinmiyor")[:40],
+                caption=str(row.get("caption") or ""), url=url, video_url=row.get("videoUrl"))
     stats["new"] = len(best)
-    return sorted(best.values(), key=lambda r: -r["rank_score"])
+    for item in best.values():
+        stats.update(item["categories"])
+    return sorted(best.values(),key=lambda r:-r["rank_score"])
 
 
 def balanced(items):
-    groups = defaultdict(list)
-    for item in items:
-        groups[item["bucket"]].append(item)
-    chosen = []
-    for index in range(TOP_N_TO_TELEGRAM):
-        layer = [g[index] for g in groups.values() if len(g) > index]
-        chosen.extend(sorted(layer, key=lambda r: -r["rank_score"]))
-        if len(chosen) >= TOP_N_TO_TELEGRAM:
-            break
-    return sorted(chosen[:TOP_N_TO_TELEGRAM], key=lambda r: -r["rank_score"])
+    ranked = sorted(items,key=lambda r:-r["rank_score"])
+    chosen, extra = [], []
+    counts = Counter()
+    for item in ranked:
+        counts[item["bucket"]] += 1
+        (chosen if counts[item["bucket"]] <= 2 else extra).append(item)
+    return (chosen + extra)[:TOP_N_TO_TELEGRAM]
 
 
 def download(url, file):
     parts = urlsplit(str(url))
-    if parts.scheme != "https" or not (parts.hostname or "").endswith((".cdninstagram.com", ".fbcdn.net", ".instagram.com")):
+    if parts.scheme != "https" or not (parts.hostname or "").endswith((".cdninstagram.com", ".fbcdn.net", ".instagram.com", ".tiktokcdn.com", ".tiktokcdn-us.com", ".tiktokv.com", ".tiktok.com")):
         return False
     with requests.get(url, headers=HTTP_HEADERS, stream=True, timeout=(10, 45), allow_redirects=False) as response:
         if response.status_code != 200:
@@ -536,12 +591,17 @@ def verified_video(reply, chat, url):
 
 def telegram(item, token, chat):
     duration = f"{item['duration']:g} sn" if item["duration"] is not None else "süre bilinmiyor"
-    code = item["url"].rstrip("/").split("/")[-1]
+    tt = item["platform"] == "tiktok"
+    code = item["post_id"] if tt else item["url"].rstrip("/").split("/")[-1]
     panel = f"https://yagib98.github.io/reels-outlier-radar/#{code}"
-    message = (f"<b>{BADGES[item['bucket']]}</b>\n"
-               f"{item['outlier_score']}x · {item['views_per_day']:,}/gün · {duration}\n"
-               f"#{item['tag']} · @{html.escape(item['username'])}\n"
-               f"<a href=\"{item['url']}\">Reels Aç ↗</a> · <a href=\"{panel}\">Prompt kartı</a>\n"
+    badges = " + ".join(REASONS[k] for k in item["categories"])
+    audio = {"original":"🎙 Orijinal Ses","music":"🎵 Müzik"}.get(item["audio_type"],"")
+    label = "🎵 TikTok" if tt else "📸 IG"
+    link = "TikTok Aç" if tt else "Reels Aç"
+    message = (f"<b>{label} | {BADGES[item['bucket']]} | {badges}</b>\n"
+               f"{item['views']:,} izlenme · ⚡ {item['views_per_hour']:,.0f}/saat · {item['age_hours']:g} sa · {duration} {audio}\n"
+               f"{html.escape(item['tag'] if item['tag'].startswith('@') else '#'+item['tag'])} · @{html.escape(item['username'])}\n"
+               f"<a href=\"{item['url']}\">{link} ↗</a> · <a href=\"{panel}\">Prompt kartı</a>\n"
                f"Radar kodu <code>{code}</code>\n{html.escape(item['caption'][:180])}")
     base = f"https://api.telegram.org/bot{token}/"
     data = {"chat_id": chat, "parse_mode": "HTML"}
@@ -551,7 +611,7 @@ def telegram(item, token, chat):
                 res = requests.post(base+"sendVideo", data=dict(data, caption=message),
                                     files={"video": (f"{code}.mp4", file, "video/mp4")}, timeout=120)
                 if res.ok and verified_video(res.json(), chat, item["url"]):
-                    print(f"Telegram doğrulandı | {code} | video/mp4 + Reels bağlantısı")
+                    print(f"Telegram doğrulandı | {code} | video/mp4 + {label} bağlantısı")
                     return "video"
     except (OSError, ValueError, AttributeError):
         pass
@@ -562,35 +622,180 @@ def telegram(item, token, chat):
         return False
 
 
+def tiktok_enabled():
+    return os.getenv("ENABLE_TIKTOK", "true").strip().lower() not in {"false", "0", "off", "no"}
+
+
+def tiktok_actor(token):
+    actor = (os.getenv("TIKTOK_ACTOR_ID") or "clockworks~tiktok-hashtag-scraper").replace("/", "~")
+    if not re.fullmatch(r"[\w-]+~[\w-]+|[a-zA-Z0-9]{17}", actor):
+        raise ValueError("actor")
+    res = requests.get(f"https://api.apify.com/v2/acts/{actor}", headers={"Authorization": f"Bearer {token}"},
+                       timeout=20, allow_redirects=False)
+    res.raise_for_status()
+    data = res.json()["data"]
+    pricing = data["pricingInfos"][-1]
+    if pricing["pricingModel"] != "PAY_PER_EVENT" or number(pricing.get("minimalMaxTotalChargeUsd")) > float(TT_CAP):
+        raise ValueError("pricing")
+    print("TikTok aktör erişimi ve kullandıkça ödeme modeli doğrulandı.")
+    return actor
+
+
+def tiktok_row(raw):
+    if not isinstance(raw, dict) or raw.get("error"):
+        return raw
+    row = raw.copy()
+    author = row.get("authorMeta") or row.get("author") or {}
+    author = author if isinstance(author,dict) else {"name":author}
+    meta = row.get("videoMeta") or {}
+    url = str(row.get("webVideoUrl") or row.get("url") or "")
+    if row.get("isSlideshow") or row.get("slideshowImageLinks") or "/photo/" in url or row.get("imagePost"):
+        return {"type":"carousel"}
+    match = re.search(r"@([\w.-]+)/video/(\d+)", url)
+    name = str(match[1] if match else author.get("name") or author.get("uniqueId") or row.get("authorName") or "").lstrip("@")
+    code = str(match[2] if match else row.get("id") or row.get("videoId") or "")
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) or not re.fullmatch(r"\d{1,32}", code):
+        return {"error":"missing_identity"}
+    stamp = row.get("createTimeISO") or row.get("timestamp") or row.get("createTime")
+    if number(stamp):
+        stamp = datetime.fromtimestamp(number(stamp)/(1000 if number(stamp)>1e11 else 1),timezone.utc).isoformat()
+    tags = [h.get("name") if isinstance(h,dict) else h for h in row.get("hashtags") or []]
+    media = row.get("mediaUrls") or []
+    direct = media[0] if isinstance(media,list) and media else None
+    row.update(url=f"https://www.tiktok.com/@{name}/video/{code}", shortCode=code, id=code,
+               ownerUsername=name, ownerFollowersCount=author.get("fans") or author.get("followerCount") or row.get("ownerFollowersCount"),
+               hashtag=row.get("searchHashtag") or row.get("hashtag"), hashtags=tags,
+               caption=row.get("text") or row.get("desc") or row.get("caption") or "",
+               timestamp=stamp, videoDuration=meta.get("duration", row.get("duration",row.get("videoDuration"))),
+               videoUrl=row.get("videoUrl") or direct or meta.get("originalDownloadAddr") or meta.get("downloadAddr") or meta.get("playAddr"),
+               likesCount=row.get("diggCount") or row.get("likesCount"), commentsCount=row.get("commentCount") or row.get("commentsCount"))
+    return row
+
+
+def tt_rows(raw):
+    rows = []
+    for item in raw:
+        try:
+            rows.append(tiktok_row(item))
+        except (ValueError, OSError, TypeError, AttributeError, OverflowError):
+            rows.append({"error":"malformed"})
+    return rows
+
+
+def tiktok_scan(topics, now, token):
+    if not tiktok_enabled():
+        print("TikTok kapalı.")
+        return {}, []
+    slot = ((now.toordinal()-1) // 7)*3 + min(2,now.weekday()//2)
+    active = {}
+    for k in ("global_couple","global_expert"):
+        candidates = topics[k][::2] if k=="global_expert" else topics[k]
+        active[candidates[slot % len(candidates)]] = k.upper()
+    print("TikTok etiketleri: " + ", ".join(active))
+    try:
+        actor = tiktok_actor(token)
+        payload = {"hashtags":list(active), "resultsPerPage":15, "shouldDownloadVideos":False,
+                   "shouldDownloadCovers":False, "shouldDownloadSlideshowImages":False}
+        rows = tt_rows(scrape(actor, payload, token, TT_CAP)[:30])
+        if not rows or not any(isinstance(r,dict) and not r.get("error") for r in rows):
+            print("::warning::TikTok geçerli satır döndürmedi.")
+        return active, rows
+    except Exception as exc:
+        warn_optional("TikTok", exc)
+        return active, []
+
+
+def warn_optional(name, exc):
+    status = getattr(getattr(exc,"response",None),"status_code","")
+    print(f"::warning::{name} atlandı ({type(exc).__name__} {status}). Instagram akışı devam ediyor.")
+
+
+def sensor_scan(accounts, now, token):
+    if not accounts:
+        return None
+    account = accounts[now.toordinal() % len(accounts)]
+    name = account["username"].lstrip("@")
+    pool = SEED_POOLS[account["pool"]]
+    platform = account["platform"]
+    if not re.fullmatch(r"[\w.]{1,40}", name):
+        raise ValueError("username")
+    if platform=="instagram":
+        raw = scrape("instagram-reel-scraper", {"username":[name],"resultsLimit":5,"skipPinnedPosts":True,
+                     "includeSharesCount":False,"includeTranscript":False,"includeDownloadedVideo":False},token,SENSOR_CAP)
+    elif platform=="tiktok" and tiktok_enabled():
+        raw = tt_rows(scrape("clockworks~free-tiktok-scraper", {"profiles":[name],"resultsPerPage":5,
+                     "profileSorting":"latest","excludePinnedPosts":True,"shouldDownloadVideos":False}, token,SENSOR_CAP))
+    else:
+        return None
+    source_key = "@"+name
+    return platform, source_key, pool, [dict(r,_sensor=source_key) for r in raw[:5] if isinstance(r,dict)]
+
+
+def mix_seeds(seeds, active, known, token):
+    expanded = active.copy()
+    add_seeds(seeds, expanded, known, token)
+    for t,pool in expanded.items():
+        if t not in active:
+            old = next((k for k in active if active[k]==pool and k in known),None)
+            if old:
+                del active[old]
+                active[t] = pool
+
+
 def main():
     token = os.getenv("APIFY_TOKEN", "").strip()
     if not token:
         raise SystemExit("APIFY_TOKEN gerekli.")
     now = datetime.now(timezone.utc)
-    active, known = rotation(read("topics.json", dict), now)
+    topics = read("topics.json", dict)
+    active, known = rotation(topics, now)
+    accounts = read("sensor_accounts.json")
     seen, archive = read("seen.json"), read("docs/data.json")
     if not all(isinstance(r, dict) and r.get("post_id") for r in archive):
         raise ValueError("archive")
     seeds = read("seed_reels.json")
     check_only = os.getenv("RADAR_CHECK_ONLY") == "1"
     try:
-        if not reserve_budget(token, now, check_only=check_only) or check_only:
+        if not reserve_budget(token, now, check_only=check_only, cap=RUN_CAP + (Decimal("0.02") if accounts else 0)) or check_only:
             return
     except (requests.RequestException, KeyError, ValueError, TypeError, OSError, subprocess.CalledProcessError):
         raise SystemExit("Bütçe doğrulanamadı. Apify limits erişimini ve budget.json kaydını kontrol edin. Aktör başlatılmadı.") from None
-    add_seeds(seeds, active, known, token)
-    print(f"Arama: {', '.join(active)}")
-    rows = scrape("instagram-scraper", search_payload(active), token)
-    stats = Counter()
-    items = rank(rows, active, seen + [r["post_id"] for r in archive], datetime.now(timezone.utc), stats)
-    print_funnel(len(active), stats)
-    if rows and not stats["valid"]:
-        raise ValueError("Apify")
+    mix_seeds(seeds, active, known, token)
+    print("Instagram etiketleri: " + ", ".join(active))
+    rows = scrape("instagram-scraper", search_payload(active), token)[:90]
+    sources = {"instagram": (active, rows), "tiktok": tiktok_scan(topics, now, token)}
+    try:
+        sensor = sensor_scan(accounts, now, token)
+        if sensor:
+            platform, key, pool, records = sensor
+            sources[platform][0][key] = pool
+            sources[platform][1].extend(records)
+    except Exception as exc:
+        warn_optional("Sensör", exc)
+    items = []
+    history = seen + [r["post_id"] for r in archive]
+    for platform,(mapping,records) in sources.items():
+        stats = Counter()
+        try:
+            found = rank(records, mapping, history, datetime.now(timezone.utc), stats, platform)
+            print_funnel(sum(not k.startswith("@") for k in mapping), stats, platform)
+            if platform=="instagram" and records and not stats["valid"] and stats["no_items"]!=len(records):
+                raise ValueError("Apify")
+            print(f"{platform} | MP4 adresi bulunan aday: {sum(bool(i['video_url']) for i in found)}")
+            items.extend(found)
+        except Exception as exc:
+            if platform=="instagram":
+                raise
+            warn_optional("TikTok", exc)
     if not items:
+        print("Telegram | Yeni aday yok.")
         return
+    items.sort(key=lambda r:-r["rank_score"])
     bot, chat = (os.getenv(key, "").strip() for key in ("TG_BOT_TOKEN", "TG_CHAT_ID"))
     if bot and chat:
-        for item in balanced(items):
+        for index, item in enumerate(balanced(items)):
+            if index:
+                time.sleep(3.1)
             item["delivery"] = telegram(item, bot, chat) or "failed"
             if item["delivery"] == "failed":
                 print("Uyarı: Telegram gönderilemedi. Kayıt panelde saklandı.")

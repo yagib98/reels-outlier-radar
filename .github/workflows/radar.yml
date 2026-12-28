@@ -46,6 +46,8 @@ jobs:
         if: "!inputs.check_only"
         id: scan
         env:
+          ENABLE_TIKTOK: ${{ vars.ENABLE_TIKTOK || 'true' }}
+          TIKTOK_ACTOR_ID: ${{ vars.TIKTOK_ACTOR_ID }}
           RADAR_PERSIST_BUDGET: "1"
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}

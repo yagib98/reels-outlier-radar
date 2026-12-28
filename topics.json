@@ -1,18 +1,32 @@
 {
   "global_couple": [
-    "marriagehumor", "couplepov", "husbandandwifecomedy", "couplevlog",
-    "marriedlifehumor", "couplesroutine"
+    "marriagehumor",
+    "couplepov",
+    "husbandandwifecomedy",
+    "couplevlog",
+    "marriedlifehumor",
+    "couplesroutine"
   ],
   "global_expert": [
-    "registereddietitian", "whatieatinaday", "nutritionmyths", "highproteinrecipes",
-    "dietitianapproved", "realisticnutrition"
+    "registereddietitian",
+    "dayinmylife",
+    "whatieatinaday",
+    "everydaymakeup",
+    "nutritionmyths",
+    "getreadywithme",
+    "highproteinrecipes",
+    "sundayreset",
+    "dietitianapproved",
+    "outfitideas",
+    "realisticnutrition",
+    "dailyvlog"
   ],
-  "global_lifestyle": [
-    "dayinmylife", "everydaymakeup", "getreadywithme", "sundayreset",
-    "outfitideas", "dailyvlog"
-  ],
-  "tr": [
-    "diyetisyentavsiyesi", "karıkoca", "sağlıklıtarifler", "günlükvlog",
-    "gününkombini", "günlükmakyaj"
+  "tr_trend": [
+    "diyetisyentavsiyesi",
+    "karıkoca",
+    "sağlıklıtarifler",
+    "günlükvlog",
+    "gününkombini",
+    "günlükmakyaj"
   ]
 }

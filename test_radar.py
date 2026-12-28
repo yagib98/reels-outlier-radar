@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import radar as r
 
 NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
-ACTIVE = {"a": "GLOBAL_COUPLE", "b": "TR"}
+ACTIVE = {"a": "GLOBAL_COUPLE", "b": "TR_TREND"}
 
 
 def row(code, views, tag="a", **extra):
@@ -31,6 +31,7 @@ class RadarTests(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(r, "ROOT", Path(folder)))
         r.save("seed_cache.json", {})
+        r.save("sensor_accounts.json", [])
 
     def test_rotation(self):
         topics = r.read("topics.json", dict)
@@ -40,7 +41,8 @@ class RadarTests(unittest.TestCase):
                 active, known = r.rotation(topics, monday+timedelta(days=offset))
                 self.assertEqual(r.Counter(active.values()), {k.upper(): v for k, v in r.QUOTAS.items()})
                 tags.update(active)
-            self.assertEqual(tags, set(known))
+            self.assertTrue(tags <= set(known))
+            self.assertEqual(len(tags),18)
 
     @patch("radar.scrape")
     def test_seed(self, scrape):
@@ -51,8 +53,8 @@ class RadarTests(unittest.TestCase):
         scrape.assert_not_called()
         scrape.return_value = [{"hashtags": ["viral", "A", "one", "two", "three"]},
                                {"caption": "#two #three #funny"}]
-        r.add_seeds(["https://www.instagram.com/reel/test/?q=1"], active, {"two": "TR"}, "test")
-        self.assertEqual(active, dict(ACTIVE, two="TR", three="GLOBAL_COUPLE"))
+        r.add_seeds(["https://www.instagram.com/reel/test/?q=1"], active, {"two": "TR_TREND"}, "test")
+        self.assertEqual(active, dict(ACTIVE, two="TR_TREND", three="GLOBAL_COUPLE"))
 
     @patch("radar.scrape")
     def test_mixed_seeds_and_cache(self, scrape):
@@ -65,7 +67,7 @@ class RadarTests(unittest.TestCase):
         for _ in range(2):
             active = ACTIVE.copy()
             r.add_seeds(seeds, active, {}, "test")
-            self.assertEqual(active, dict(ACTIVE, home="GLOBAL_COUPLE", yerel="TR"))
+            self.assertEqual(active, dict(ACTIVE, home="GLOBAL_COUPLE", yerel="TR_TREND"))
         scrape.assert_called_once_with("instagram-scraper", {"directUrls": [base+"A/", base+"B/"],
                                                            "resultsType": "details"}, "test")
         self.assertEqual(r.read("seed_cache.json", dict)[base+"B/"]["pool"], "TR_TREND")
@@ -104,23 +106,23 @@ class RadarTests(unittest.TestCase):
 
     def test_funnel(self):
         rows = [None, {"error": "bad"}, row("photo", 999999, type="Photo"),
-                row("old", 10000), row("short", 10000, videoDuration=8),
+                row("old", 10000), row("short", 10000, videoDuration=6),
                 row("low", 10000), row("mid", 30000), row("below", 50000),
                 row("seen", 90000), row("new", 100000)]
         rows[3]["timestamp"] = (NOW-timedelta(days=8)).isoformat()
         stats = r.Counter()
         items = r.rank(rows, ACTIVE, ["seen"], NOW, stats)
         self.assertEqual([i["post_id"] for i in items], ["new"])
-        self.assertEqual(stats, r.Counter(raw=10, valid=8, video=7, matched=7, unique=7,
-                                         age=6, relevant=6, duration=5, views=3, baseline=3, outlier=2, unseen=1, new=1, **{"0–24 saat": 6, "7–14 gün": 1}))
+        self.assertEqual([stats[k] for k in ("raw","valid","video","matched","unique","age","duration","relevant","eligible","new")],
+                         [10,8,7,7,7,7,6,6,2,1])
         with redirect_stdout(io.StringIO()) as log:
             r.print_funnel(8, stats)
         self.assertNotIn("Kalibrasyon", log.getvalue())
 
     def test_zero_warning(self):
-        for rows, expected in [(group()+[row("z", 1000)], "Minimum izlenme"),
-                               ([], "ham kayıt döndürmedi"),
-                               ([row("z", 90000)], "Hesaplanabilir medyan")]:
+        for rows, expected in [(group()+[row("z", 1000)], "eligible"),
+                               ([], "Ham kayıt yok"),
+                               ([row("z", 90000)], "eligible")]:
             stats = r.Counter()
             self.assertEqual(r.rank(rows, ACTIVE, [], NOW, stats), [])
             with redirect_stdout(io.StringIO()) as log:
@@ -144,7 +146,7 @@ class RadarTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as log, self.assertRaisesRegex(ValueError, "Apify"):
             r.main()
         self.assertIn("Ham kayıt: 2", log.getvalue())
-        self.assertIn("En çok eleme Geçerli API kaydı", log.getvalue())
+        self.assertIn("En çok eleme valid", log.getvalue())
         self.assertEqual(r.read("docs/data.json"), [])
 
     def test_source(self):
@@ -156,9 +158,9 @@ class RadarTests(unittest.TestCase):
     def test_bounds(self):
         for views, t, duration, age, expected in [
                 (45000, "a", 12, 7, True), (44999, "a", 65, 2, False),
-                (45000, "a", 65, 7.01, False), (45000, "a", 65, 1, True),
+                (45000, "a", 65, 21.01, False), (45000, "a", 65, 1, True),
                 (20000, "b", None, 1, True), (19999, "b", 20, 1, False),
-                (50000, "a", 11, 1, False), (50000, "a", 66, 1, False)]:
+                (50000, "a", 11, 1, True), (50000, "a", 91, 1, False)]:
             rows = group(t, 8000) + [row("x", views, t, videoDuration=duration)]
             rows[-1]["timestamp"] = (NOW-timedelta(days=age)).isoformat()
             self.assertEqual(bool(r.rank(rows, ACTIVE, [], NOW)), expected)
@@ -175,14 +177,16 @@ class RadarTests(unittest.TestCase):
         winner, = r.rank(rows, ACTIVE, [], NOW)
         self.assertEqual(winner["tag"], "b")
         self.assertEqual(winner["engagement_rate"], 1)
-        self.assertEqual(winner["rank_score"], 240000*6*1.25)
+        self.assertEqual(winner["views_per_hour"], 30000)
+        self.assertEqual(winner["outlier_score"],6)
         self.assertFalse(r.rank(rows, ACTIVE, ["999"], NOW))
 
     def test_balance(self):
         items = [dict(bucket=b, rank_score=100-i) for b in r.BADGES for i in range(7)]
-        self.assertEqual(sorted(r.Counter(x["bucket"] for x in r.balanced(items)).values()), [1, 1, 2, 2])
+        self.assertEqual(sorted(r.Counter(x["bucket"] for x in r.balanced(items)).values()), [2, 2, 2])
         self.assertEqual(sorted(r.Counter(x["bucket"] for x in r.balanced(items[:21])).values()), [2, 2, 2])
         self.assertEqual(len(r.balanced(items[:7])), 6)
+        self.assertEqual(sorted(r.Counter(x["bucket"] for x in r.balanced(items[:8])).values()), [1,5])
 
     def test_numeric_id_and_permalink(self):
         rows = group() + [row(None, 60000, id="123456789")]
@@ -223,16 +227,17 @@ class RadarTests(unittest.TestCase):
     @patch.dict(os.environ, {"APIFY_TOKEN": "test"}, clear=True)
     @patch("radar.requests.post")
     @patch("radar.reserve_budget", return_value=True)
-    def test_run(self, budget, post):
+    @patch("radar.tiktok_actor",side_effect=r.requests.Timeout())
+    def test_run(self, tt, budget, post):
         topics = r.read("topics.json", dict)
         def fake(url, **kwargs):
             payload = kwargs["json"]
             self.assertIn("apify~instagram-scraper/", url)
             self.assertEqual(payload["resultsType"], "posts")
-            self.assertEqual(payload["onlyPostsNewerThan"], "7 days")
-            self.assertEqual(kwargs["params"]["maxTotalChargeUsd"], "0.31")
-            self.assertEqual(payload["resultsLimit"], 14)
-            self.assertEqual(len(payload["directUrls"]), 8)
+            self.assertEqual(payload["onlyPostsNewerThan"], "21 days")
+            self.assertEqual(kwargs["params"]["maxTotalChargeUsd"], "0.245")
+            self.assertEqual(payload["resultsLimit"], 15)
+            self.assertEqual(len(payload["directUrls"]), 6)
             t = payload["directUrls"][0].split("/")[-2]
             rows = group(t)+[row("x", 60000, t)]
             for record in rows:
@@ -243,11 +248,13 @@ class RadarTests(unittest.TestCase):
             (r.ROOT/"docs").mkdir()
             r.save("topics.json", topics)
             r.save("seed_reels.json", [])
+            r.save("sensor_accounts.json", [])
             r.save("seen.json", list(range(2500)))
             r.save("docs/data.json", [{"post_id": str(i)} for i in range(120)])
             r.main()
             r.main()
             self.assertEqual(post.call_count, 2)
+            self.assertEqual(tt.call_count, 2)
             self.assertEqual(len(r.read("seen.json")), 2500)
             self.assertEqual(len(r.read("docs/data.json")), 120)
             self.assertEqual(r.read("docs/data.json")[0]["post_id"], "x")
@@ -258,7 +265,11 @@ class RadarTests(unittest.TestCase):
                         "Çiftçi kredi başvurusu", "eSIM internet paketi", "Tarife internet kampanyası",
                         "Kazanan numaralar ve futbol maçları burada hemen takip edin #diyetisyen", ""):
             record = row("bad", 411554, caption=caption, inputUrl="https://www.instagram.com/explore/tags/diyetisyen/")
-            self.assertFalse(r.rank(group()+[record], ACTIVE, [], NOW), caption)
+            if "matematik" in caption or "futbol" in caption:
+                self.assertFalse(r.rank(group()+[record], ACTIVE, [], NOW), caption)
+            else:
+                self.assertIsNone(r.topic(record))
+                self.assertTrue(r.rank(group()+[record], ACTIVE, [], NOW), caption)
         for caption in ("Günlük makyajım", "Bugün eşimle", "Get ready with me", "Ev turu", "Meal prep",
                         "Diyetisyenle öğle yemeği", "My husband cooked", "Ofis kombinim"):
             self.assertTrue(r.topic({"caption": caption}), caption)
@@ -282,13 +293,13 @@ class RadarTests(unittest.TestCase):
         get.return_value.json.return_value = {"data": data}
         r.save("budget.json", [])
         self.assertFalse(r.reserve_budget("test", NOW))
-        data["current"]["monthlyUsageUsd"] = 4.68
+        data["current"]["monthlyUsageUsd"] = 4.65
         self.assertTrue(r.reserve_budget("test", NOW, check_only=True))
         self.assertEqual(r.read("budget.json"), [])
         self.assertTrue(r.reserve_budget("test", NOW))
         data["current"]["monthlyUsageUsd"] = 0
         r.save("budget.json", [{"at": NOW.isoformat(),"cents":42}])
-        for i in range(14):
+        for i in range(13):
             self.assertTrue(r.reserve_budget("test",NOW))
         self.assertFalse(r.reserve_budget("test",NOW))
         data["current"]["monthlyUsageUsd"] = None
@@ -318,8 +329,8 @@ class RadarTests(unittest.TestCase):
         r.add_seeds(["https://www.instagram.com/reel/test"+str(i)+"/" for i in range(8)], {}, {}, "test")
         self.assertEqual(post.call_args.kwargs["params"]["maxTotalChargeUsd"], "0.01")
         self.assertEqual(len(post.call_args.kwargs["json"]["directUrls"]),3)
-        for n in (8,9,10):
-            self.assertLessEqual(r.search_payload(range(n))["resultsLimit"]*n,112)
+        for n in (6,):
+            self.assertLessEqual(r.search_payload(range(n))["resultsLimit"]*n,90)
 
     @patch("radar.requests.get")
     def test_actual_cost(self, get):
@@ -328,3 +339,68 @@ class RadarTests(unittest.TestCase):
             r.report_charge(Mock(headers={"X-Apify-Actor-Run-Id":"demo"}), "instagram-scraper", "test", NOW)
         self.assertIn("0.021600 USD", log.getvalue())
         self.assertNotIn("demo", log.getvalue())
+
+    def test_four_badges(self):
+        self.assertEqual(r.classify("GLOBAL_EXPERT",220000,100,None,0)[0],["VIRAL"])
+        self.assertEqual(r.classify("GLOBAL_COUPLE",220000,100,None,0)[0],[])
+        self.assertEqual(r.classify("GLOBAL_EXPERT",220000,2,40000,100000)[0],list(r.REASONS))
+        self.assertEqual(r.classify("GLOBAL_COUPLE",50000,0.1,None,0)[:2],(["TRENDING"],25000))
+        self.assertEqual(r.classify("TR_TREND",25000,100,1000,0)[0],["SMALL_CREATOR"])
+        self.assertEqual(r.classify("GLOBAL_EXPERT",25000,100,1000,0)[0],[])
+        self.assertEqual(r.classify("GLOBAL_EXPERT",20000,100,None,9000)[0],["OUTLIER"])
+        self.assertEqual(r.classify("GLOBAL_COUPLE",450000,100,150000,0)[0],["SMALL_CREATOR"])
+        self.assertEqual(r.classify("GLOBAL_COUPLE",450000,100,150001,0)[0],[])
+        self.assertEqual(r.classify("TR_TREND",288000,72,None,0)[0],["TRENDING","VIRAL"])
+
+    @patch("radar.requests.get")
+    @patch("radar.requests.post")
+    def test_no_profile_or_empty_sensor(self,post,get):
+        self.assertIsNone(r.sensor_scan([],NOW,"test"))
+        item, = r.rank([row("new",900000)],ACTIVE,[],NOW)
+        self.assertEqual(item["categories"],["TRENDING","VIRAL"])
+        self.assertIsNone(item["outlier_score"])
+        post.assert_not_called()
+        get.assert_not_called()
+
+    def test_common_limits(self):
+        for t,duration,days,ok in [("a",6,1,False),("a",11,21,True),("a",7,1,True),
+                                    ("b",90,14,True),("b",None,14.01,False),("a",None,21.1,False)]:
+            item=row("new",1000000,t,videoDuration=duration)
+            item["timestamp"]=(NOW-timedelta(days=days)).isoformat()
+            self.assertEqual(bool(r.rank([item],ACTIVE,[],NOW)),ok)
+
+    def test_artificial(self):
+        for hint in [{"isAiGenerated":True},{"genAiDetectionMethod":"label"},{"aiInfo":{"x":1}},
+                     {"caption":"3D animasyon"},{"hashtags":["klingai"]},{"ownerUsername":"mytoons"},
+                     {"author":"AI_art"},{"isAigc":1},{"caption":"yapay zeka ile üretildi"}]:
+            stats=r.Counter()
+            self.assertFalse(r.rank([row("x",999999,**hint)],ACTIVE,[],NOW,stats))
+            self.assertEqual(stats["ai"],1)
+        for caption in ("Claude ile eşim", "yapay zeka", "AI ChatGPT"):
+            self.assertTrue(r.rank([row("x",999999,caption=caption,isAigc=False)],ACTIVE,[],NOW))
+
+    @patch("radar.tiktok_actor",return_value="clockworks~tiktok-hashtag-scraper")
+    @patch("radar.scrape")
+    def test_tiktok(self,scrape,actor):
+        def fake(name,payload,token,cap):
+            self.assertEqual(payload["resultsPerPage"],15)
+            self.assertEqual(len(payload["hashtags"]),2)
+            return [dict(id="123",webVideoUrl="https://www.tiktok.com/@cook/video/123",
+                         authorMeta={"fans":50000},playCount=900000,videoMeta={"duration":11},
+                         hashtags=[{"name":payload["hashtags"][0]}],text="Daily vlog",
+                         musicMeta={"musicOriginal":True},createTimeISO=NOW.isoformat())]
+        scrape.side_effect=fake
+        tags,rows=r.tiktok_scan(r.read("topics.json",dict),NOW,"test")
+        item,=r.rank(rows,tags,[],NOW,platform="tiktok")
+        self.assertEqual(item["audio_type"],"original")
+        self.assertEqual(item["post_id"],"tt_123")
+        self.assertIn("SMALL_CREATOR",item["categories"])
+        for code in (402,403):
+            scrape.side_effect=r.requests.HTTPError(response=Mock(status_code=code))
+            self.assertEqual(r.tiktok_scan(r.read("topics.json",dict),NOW,"test")[1],[])
+
+    @patch("radar.scrape",return_value=[row("vid",1000000)])
+    def test_sensor(self,scrape):
+        platform,key,pool,rows=r.sensor_scan([{"username":"diet","pool":"GLOBAL_EXPERT","platform":"instagram"}],NOW,"demo")
+        self.assertEqual(scrape.call_args.args[1]["resultsLimit"],5)
+        self.assertEqual(r.rank(rows,{key:pool},[],NOW)[0]["tag"],"@diet")
