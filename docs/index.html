@@ -60,6 +60,14 @@ nav button{padding:8px 13px}
 .metrics strong{font-size:20px;letter-spacing:-.03em}
 details a{display:inline-block}
 @media(max-width:760px){nav b{width:100%}#filters{padding:3px 12px}nav button{padding:7px 9px}#tags{width:auto;max-width:65%}}
+#tools{margin-bottom:24px;background:#101823;border:1px solid var(--line);border-radius:18px;padding:18px}
+#tools{overflow-wrap:anywhere}#tools details{margin-top:16px}
+#tools a{display:inline-block}
+#costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:14px;margin-bottom:18px}
+#costs b{display:block;font-size:22px;color:var(--mint)}
+#ledger{max-height:240px;overflow:auto;font-size:14px;margin-top:12px}
+#ledger div{padding:8px 0;border-bottom:1px solid var(--line)}
+#tools p{font-size:13px;margin:10px 0}
 </style>
 </head>
 <body>
@@ -69,6 +77,22 @@ details a{display:inline-block}
 </div></header>
 <main>
 <div class="intro"><h1>Trend &amp; Outlier Radarı</h1><p>Aydan Bilgin için Instagram ve TikTok keşifleri · Global Arbitraj</p></div>
+<section id="tools" aria-label="Radar yönetimi">
+<div id="costs" aria-live="polite">Apify harcamaları yükleniyor…</div>
+<div class="row">
+<a class="primary" id="scan" target="_blank" rel="noopener noreferrer">Tarama başlat ↗</a>
+<a href="https://github.com/yagib98/reels-outlier-radar/actions/workflows/radar.yml" target="_blank" rel="noopener noreferrer">Çalışmaları izle ↗</a>
+</div>
+<p>GitHub’da yalnızca yagib98 hesabıyla hazır talebi oluşturduğunda tarama başlar. Talep herkese açıktır. Normal tur için 0,35 USD ayrılır.</p>
+<details><summary>Apify harcama geçmişi</summary>
+<p>Yalnızca radarın kayıtları. 31 günlük rezervasyon, harcama sınırını korur. Apify hesap bakiyesi farklı olabilir. ≈ işareti yuvarlanmış ilk ücreti içerir.</p>
+<div id="ledger"></div></details>
+<details><summary>Referans video ekle</summary>
+<p>Eski bir Instagram Reels bağlantısı da olur. GitHub’da listeye ekle ve değişikliği kaydet. Tarama, referansın etiketlerinden güncel videolar arar. Konsepti biliyorsan aşağıdaki gibi tags alanını yaz. Böylece referans için ek Apify isteği yapılmaz.</p>
+<p><code>{"pool":"GLOBAL_COUPLE","tags":["couplepov","marriagehumor"]}</code></p>
+<p>Liste herkese açık. Özel bağlantı veya anahtar ekleme. Havuzlar GLOBAL_COUPLE, GLOBAL_EXPERT ve TR_TREND.</p>
+<a href="https://github.com/yagib98/reels-outlier-radar/edit/main/seed_reels.json" target="_blank" rel="noopener noreferrer">Referans listesini düzenle ↗</a>
+</details></section>
 <section id="filters" aria-label="Filtreler"></section>
 <div class="row toolbar"><span id="summary"></span><select id="tags" aria-label="Etiket"></select></div>
 <div id="grid" aria-live="polite"></div>
@@ -210,7 +234,37 @@ for(const [key,title,options] of [['platform','Platform',platforms],['bucket','H
   $('#filters').append(nav);
 }
 tags.onchange=()=>render();
+const request=new URL('https://github.com/yagib98/reels-outlier-radar/issues/new');
+request.searchParams.set('title','[Radar] Tarama başlat');
+request.searchParams.set('body','Bu talebi oluşturarak bütçe kontrolünden sonra tek taramayı onaylıyorum.');
+$('#scan').href=request.href;
+const money=n=>n.toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:6})+' USD';
+async function loadCosts(){
+  const box=$('#costs'),ledger=$('#ledger');
+  ledger.replaceChildren();
+  try{
+    const res=await fetch('costs.json?t='+Date.now());
+    if(!res.ok)throw Error();
+    const history=(await res.json()).reverse();
+    const recent=history.filter(i=>Date.parse(i.at)>Date.now()-31*86400000);
+    function total(list){
+      const values=list.flatMap(i=>Object.values(i.charges));
+      const amount=values.reduce((a,v)=>a+(v??0),0);
+      return (list.some(i=>i.estimated)?'≈ ':'')+money(amount)+(values.includes(null)?' + doğrulanamayan':'');
+    }
+    box.replaceChildren();
+    for(const [label,value] of [['Apify · Son 31 gün',total(recent)],['Son tarama',history.length?total(history.slice(0,1)):'—'],['31 günlük rezervasyon',money(recent.reduce((a,i)=>a+i.reserved,0))+' / 5']]){
+      const cell=el('div',label,'muted');cell.append(el('b',value));box.append(cell);
+    }
+    for(const i of history){
+      const time=new Date(i.at).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul',dateStyle:'short',timeStyle:'short'});
+      const parts=Object.entries(i.charges).map(([key,cost])=>key+' '+(cost==null?'doğrulanamadı':money(cost)));
+      ledger.append(el('div',[time,total([i]),...parts].join(' · ')));
+    }
+  }catch{box.textContent='Harcama geçmişi yüklenemedi.'}
+}
 async function load(){
+  const costs=loadCosts();
   $('#reload').disabled=true;
   try{
     const res=await fetch('data.json?t='+Date.now());
@@ -225,6 +279,7 @@ async function load(){
         (r.platform==='tiktok'&&/^https:\/\/www\.tiktok\.com\/@[\w.-]+\/video\/\d+$/.test(r.url))));
     error=false;
   }catch{error=true;rows=[]}
+  await costs;
   $('#reload').disabled=false;
   render(true);
   focusCard();

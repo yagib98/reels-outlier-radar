@@ -137,6 +137,15 @@ def search_payload(active):
             "resultsLimit": RESULTS_PER_TAG}
 
 
+def record_expense(label, value):
+    history = read("docs/costs.json")
+    reservation = read("budget.json")[-1]
+    if not history or history[-1]["at"] != reservation["at"]:
+        history.append({"at": reservation["at"], "reserved": reservation["cents"]/100, "charges": {}})
+    history[-1]["charges"][label] = value
+    save("docs/costs.json", history)
+
+
 def report_charge(response, actor, token, started):
     # Çalışma bağlantısı ve hesap bilgisi herkese açık loglara girmez.
     def lookup(path):
@@ -158,13 +167,14 @@ def report_charge(response, actor, token, started):
                 time.sleep(delay)
             run = lookup(f"actor-runs/{run_id}")
             cost = number(run.get("usageTotalUsd"), -1)
-            if cost > 0 or not any((run.get("chargedEventCounts") or {}).values()):
+            if cost > 0:
                 break
-        if cost == 0 and any((run.get("chargedEventCounts") or {}).values()):
+        if cost == 0 and (not run.get("chargedEventCounts") or any(run["chargedEventCounts"].values())):
             raise ValueError("pending")
         if cost < 0 or run.get("status") != "SUCCEEDED":
             raise ValueError("cost")
         print(f"{actor} çalışma maliyeti: {cost:.6f} USD")
+        return cost
     except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
         print(f"{actor} çalışma maliyeti doğrulanamadı.")
 
@@ -172,13 +182,17 @@ def report_charge(response, actor, token, started):
 def scrape(actor, payload, token, cap=None):
     actor = actor if "~" in actor or (len(actor) == 17 and actor.isalnum()) else "apify~" + actor
     url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
+    track = os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RADAR_PERSIST_BUDGET") == "1"
+    label = {TT_CAP:"tiktok", SENSOR_CAP:"sensor"}.get(cap, "seed" if payload.get("resultsType")=="details" else "instagram")
+    if track:
+        record_expense(label, None)
     started = datetime.now(timezone.utc)
     response = requests.post(url, headers={"Authorization": f"Bearer {token}"},
                              params={"maxTotalChargeUsd": str(cap or (SEED_CAP if payload.get("resultsType") == "details" else SCAN_CAP))},
                              json=payload, timeout=300, allow_redirects=False)
     response.raise_for_status()
-    if os.getenv("GITHUB_ACTIONS") == "true":
-        report_charge(response, actor, token, started)
+    if track:
+        record_expense(label, report_charge(response, actor, token, started))
     rows = response.json()
     if not isinstance(rows, list):
         raise ValueError("Apify")
@@ -223,15 +237,24 @@ def fetch_seeds(missing, token):
 
 
 def add_seeds(seeds, active, known, token):
-    requested = {}
+    requested, manual, tagged_urls = {}, [], set()
     for item in seeds:
         if isinstance(item, dict):
             url, pool = seed_url(item.get("url")), item.get("pool")
-            if url and isinstance(pool, str) and pool in SEED_POOLS:
-                requested[url] = pool
+            if isinstance(pool,str) and pool in SEED_POOLS:
+                tags = item.get("tags")
+                clean = [tag(t) for t in tags if isinstance(t,str) and tag(t)] if isinstance(tags,list) else []
+                if clean:
+                    manual.append((pool,clean))
+                    if url:
+                        tagged_urls.add(url)
+                elif url:
+                    requested[url] = pool
         elif url := seed_url(item):
             requested.setdefault(url, "GLOBAL_COUPLE")
-    if not requested:
+    for url in tagged_urls:
+        requested.pop(url, None)
+    if not requested and not manual:
         return
 
     cache = read("seed_cache.json", dict)
@@ -259,9 +282,14 @@ def add_seeds(seeds, active, known, token):
             changed = True
         for value in entry["hashtags"]:
             t = tag(value)
-            if t and t not in STOP_TAGS and t not in active:
+            if t and t not in STOP_TAGS and t not in active and not exclusion({"hashtags":[t]}):
                 counts[t] += 1
                 votes[t][SEED_POOLS[entry["pool"]]] += 1
+    for pool, tags in manual:
+        for t in tags:
+            if t not in active and t not in STOP_TAGS and not exclusion({"hashtags":[t]}):
+                counts[t] += 1
+                votes[t][SEED_POOLS[pool]] += 1
     if changed:
         save("seed_cache.json", cache)
     for t, _ in counts.most_common(2):
@@ -839,7 +867,8 @@ def main():
     except Exception as exc:
         warn_optional("Sensör", exc)
     items = []
-    history = seen + [r["post_id"] for r in archive]
+    references = [seed_url(item.get("url") if isinstance(item, dict) else item) for item in seeds]
+    history = seen + [r["post_id"] for r in archive] + [url.split("/")[-2] for url in references if url]
     for platform,(mapping,records) in sources.items():
         stats = Counter()
         try:

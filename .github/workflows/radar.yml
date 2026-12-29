@@ -1,5 +1,7 @@
 name: Outlier Reels Radar
 on:
+  issues:
+    types: [opened]
   schedule:
     - cron: '0 6 * * 1,3,5'
   workflow_dispatch:
@@ -13,13 +15,17 @@ permissions:
   contents: write
   pages: write
 
-concurrency:
-  group: reels-radar
-  cancel-in-progress: false
-
 jobs:
   radar:
-    if: github.ref_name == github.event.repository.default_branch
+    concurrency:
+      group: reels-radar
+      cancel-in-progress: false
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name != 'issues' ||
+       (github.event.issue.user.id == github.event.repository.owner.id &&
+        github.actor == github.repository_owner && github.run_attempt == '1' &&
+        github.event.issue.title == '[Radar] Tarama başlat'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -57,19 +63,19 @@ jobs:
         id: save
         if: "!cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure')"
         run: |
-          git add seed_cache.json
+          git add seed_cache.json docs/costs.json
           if [[ "${{ steps.scan.outcome }}" == "success" ]]; then
             git add docs/data.json seen.json
-            if ! git diff --cached --quiet -- docs/data.json; then
-              echo "panel=true" >> "$GITHUB_OUTPUT"
-            fi
+          fi
+          if ! git diff --cached --quiet -- docs; then
+            echo "panel=true" >> "$GITHUB_OUTPUT"
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Radar sonuçlarını güncelle"
             git push
           fi
       - name: Pages derlemesini başlat
-        if: steps.save.outputs.panel == 'true'
+        if: "!cancelled() && steps.save.outputs.panel == 'true'"
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,3 +84,16 @@ jobs:
             echo "::warning::Pages derlemesi başlatılamadı. Pages kapalıysa bu uyarıyı yok sayabilirsiniz."
             exit 1
           fi
+
+  close_request:
+    needs: radar
+    if: always() && github.event_name == 'issues' && needs.radar.result != 'skipped' && github.event.issue.user.id == github.event.repository.owner.id && github.event.issue.title == '[Radar] Tarama başlat'
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Panel talebini kapat
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY"

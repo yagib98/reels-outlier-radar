@@ -1,0 +1,29 @@
+[
+  {
+    "at": "2026-12-28T20:57:13+00:00",
+    "reserved": 0.42,
+    "estimated": true,
+    "charges": {
+      "instagram": 0.42,
+      "tiktok": 0
+    }
+  },
+  {
+    "at": "2026-12-28T21:46:26.379562+00:00",
+    "reserved": 0.32,
+    "estimated": false,
+    "charges": {
+      "instagram": 0.0216,
+      "tiktok": 0
+    }
+  },
+  {
+    "at": "2026-12-28T22:10:55.074736+00:00",
+    "reserved": 0.35,
+    "estimated": false,
+    "charges": {
+      "instagram": 0.0216,
+      "tiktok": 0.09
+    }
+  }
+]

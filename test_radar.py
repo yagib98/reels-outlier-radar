@@ -454,3 +454,30 @@ class RadarTests(unittest.TestCase):
             item["age_hours"]=hours
             r.telegram(item,"test","-42")
             self.assertIn(label,post.call_args.kwargs["data"]["text"])
+
+    @patch("radar.scrape")
+    def test_old_reference_with_manual_concepts(self, scrape):
+        self.isolate_cache()
+        active = {"first":"GLOBAL_COUPLE", "second":"GLOBAL_COUPLE"}
+        seeds = [{"url":"https://www.instagram.com/reel/OldVideo/", "pool":"GLOBAL_COUPLE",
+                  "tags":["#couplepov","marriagehumor","mealprep"]}]
+        seeds.append("https://instagram.com/reel/OldVideo/?ref=share")
+        r.mix_seeds(seeds,active,active.copy(),"test")
+        self.assertEqual(active,{"couplepov":"GLOBAL_COUPLE","marriagehumor":"GLOBAL_COUPLE"})
+        self.assertEqual(r.search_payload(active)["onlyPostsNewerThan"],"21 days")
+        scrape.assert_not_called()
+
+    def test_charge_history(self):
+        self.isolate_cache()
+        (r.ROOT/"docs").mkdir()
+        r.save("docs/costs.json",[])
+        r.save("budget.json",[{"at":NOW.isoformat(),"cents":35}])
+        r.record_expense("instagram",None)
+        r.record_expense("instagram",0.0216)
+        r.record_expense("tiktok",None)
+        entry,=r.read("docs/costs.json")
+        self.assertEqual(entry["reserved"],0.35)
+        self.assertEqual(entry["charges"],{"instagram":0.0216,"tiktok":None})
+        r.record_expense("tiktok",0.09)
+        entry,=r.read("docs/costs.json")
+        self.assertAlmostEqual(sum(entry["charges"].values()),0.1116)

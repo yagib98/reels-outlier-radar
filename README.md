@@ -59,7 +59,16 @@ Ortak filtrelerden sonra aşağıdaki kategorilerden biri yeterlidir. Aynı vide
 
 sensor_accounts.json başlangıçta [] içerir ve istek yapmaz. Örnek giriş `[{"username":"ornek","pool":"GLOBAL_EXPERT","platform":"instagram"}]`. Her turda sıradaki bir hesaptan en fazla beş video istenir. Platform instagram veya tiktok olabilir. Havuz GLOBAL_COUPLE, GLOBAL_EXPERT veya TR_TREND olur. Sensör açıkken 37 sent ayrılır ve ek aktör üst sınırı 0,015 USD olur. Sensörler etiket medyanı üretmez.
 
+### Panelden tarama ve harcama takibi
+
+**Tarama başlat** düğmesi GitHub'da önceden doldurulmuş herkese açık bir issue açma formuna götürür. Depo sahibi olarak başlığı değiştirmeden **Create issue** ile onayla. Yalnızca depo sahibinin açtığı yeni talep çalışır. Anahtar girme. İşlem sonunda talep otomatik kapanır. **Çalışmaları izle** düğmesinden sonucu kontrol et.
+
+Panelde docs/costs.json, son 31 günün radar harcamalarını ve güvenlik amacıyla ayrılan tutarları ayrı gösterir. Yalnızca GitHub Actions üzerinden çalışan radarın maliyetleri kaydedilir. İlk ücret yuvarlanmıştır. Doğrulanamayan ücretler bekleyen olarak gösterilir ve sonradan Console üzerinden kontrol edilmelidir. Bütçe kuralı değişmez.
+
 ### Referanslar ve önbellek
+
+Panelde **Referans video ekle → Referans listesini düzenle** yolunu kullan. Liste herkese açık olduğu için özel URL paylaşma. Eski bir video için yaş sınırı yoktur. Yeni önerilere standart yaş ve içerik filtreleri uygulanır. Benzerlik etiketlerle aranır, görsel analiz yapılmaz. Konsept etiketlerini biliyorsan örneğin `{"pool":"GLOBAL_COUPLE","tags":["couplepov","marriedlifehumor"]}` nesnesini listeye ekleyebilirsin. İsteğe bağlı url alanıyla birlikte de geçerlidir. Bu biçim referans kazıması yapmaz. TikTok fikirleri için de etiketleri yazabilirsin. Referans sinyalleri Instagram rotasyonunda kullanılır.
+
 
 `seed_reels.json` içinde iki biçimi birlikte kullanabilirsin. Örnek kodları gerçek Reels kısa kodlarıyla değiştir.
 
